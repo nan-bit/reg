@@ -315,6 +315,12 @@ def test_http_client_refuses_non_32_byte_digest() -> None:
         client.timestamp(b"too short")
 
 
+@pytest.mark.parametrize("bad_timeout", [0, -1, True, float("nan"), float("inf")])
+def test_http_client_rejects_bad_timeout(bad_timeout: object) -> None:
+    with pytest.raises(AnchorError, match="timeout_s"):
+        HttpTsaClient("https://tsa.example.com/tsa", timeout_s=bad_timeout)  # type: ignore[arg-type]
+
+
 # ---------------------------------------------------------------------------
 # Scheme registration and statements.
 # ---------------------------------------------------------------------------

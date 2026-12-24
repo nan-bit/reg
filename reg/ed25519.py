@@ -2,8 +2,9 @@
 
 WHY THIS FILE EXISTS
 ---------------------
-`reg.chain` signs one Ed25519 checkpoint per epoch (epic #313), and this project
-adds no dependencies (AGENTS.md) — so there is no `cryptography` to reach for.
+`reg.chain` signs one Ed25519 checkpoint per epoch (epic #313) without adding a
+runtime dependency to the core verification path (the optional anchor adapters
+bring `cryptography`).
 Ed25519 is deterministic by construction (RFC 8032 §5.1.6): the same seed and
 message always produce the same signature, which is what "same seed, same
 bytes" needs from a signature scheme. This is a straightforward transcription of
@@ -13,11 +14,11 @@ here is a bug, and the vectors are what say so.
 
 WHAT IT IS NOT
 --------------
-Not a general-purpose crypto library. It does exactly three things —
-`public_key`, `sign`, `verify` — over 32-byte seeds, and refuses everything
-else. `verify` returns a bool and never raises on malformed input: a bad
-signature is `False`, not an exception, because callers check artifacts whose
-bytes are attacker-controlled.
+Not a general-purpose crypto library. It does exactly four things —
+`public_key`, `sign`, `verify`, and `seed_bytes` — over 32-byte seeds, and
+refuses everything else. `verify` returns a bool and never raises on malformed
+input: a bad signature is `False`, not an exception, because callers check
+artifacts whose bytes are attacker-controlled.
 """
 
 from __future__ import annotations
@@ -79,13 +80,19 @@ def _decode_point(data: bytes) -> tuple[int, int] | None:
     if len(data) != 32:
         return None
     y = _decode_int(data) & ((1 << 255) - 1)
+    if y >= _P:
+        return None
+    sign_bit = data[31] >> 7
     x = _xrecover(y)
-    if (x & 1) != (data[31] >> 7):
+    if x == 0 and sign_bit == 1:
+        return None
+    if (x & 1) != sign_bit:
         x = _P - x
     point = (x, y)
-    # Reject points that are not on the curve or are of low order: RFC 8032
-    # §5.1.3's `xrecover` always returns *a* point, so check the equation.
+    # Reject points off the curve or in the 8-torsion (low-order) subgroup.
     if (-x * x + y * y - 1 - _D * x * x * y * y) % _P != 0:
+        return None
+    if _scalarmult(point, 8) == (0, 1):
         return None
     return point
 
@@ -158,7 +165,7 @@ def sign(seed: bytes, message: bytes) -> bytes:
     prefix = h[32:]
     r = _decode_int(hashlib.sha512(prefix + message).digest()) % _L
     big_r = _encode_point(_scalarmult(_G, r))
-    big_a = public_key(seed)
+    big_a = _encode_point(_scalarmult(_G, a))
     k = _decode_int(hashlib.sha512(big_r + big_a + message).digest()) % _L
     s = (r + k * a) % _L
     return big_r + _encode_int(s)

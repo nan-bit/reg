@@ -496,6 +496,35 @@ def test_http_client_refuses_an_empty_request() -> None:
         client.submit(b"")
 
 
+@pytest.mark.parametrize("bad_timeout", [0, -1, True, float("nan"), float("inf")])
+def test_http_client_rejects_bad_timeout(bad_timeout: object) -> None:
+    with pytest.raises(RekorError, match="timeout_s"):
+        HttpRekorClient("https://rekor.example.test", timeout_s=bad_timeout)  # type: ignore[arg-type]
+
+
+def test_http_client_submit_uses_configured_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, object] = {}
+
+    class _FakeResp:
+        def __enter__(self) -> _FakeResp:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+    def _fake_urlopen(req: object, timeout: float) -> _FakeResp:
+        seen["timeout"] = timeout
+        return _FakeResp()
+
+    monkeypatch.setattr("urllib.request.urlopen", _fake_urlopen)
+    client = HttpRekorClient("https://rekor.example.test/", timeout_s=42.5)
+    assert client.submit(b"{}") == b'{"ok": true}'
+    assert seen["timeout"] == 42.5
+
+
 def test_scheme_is_registered() -> None:
     assert REKOR_SCHEME in commit.SCHEMES
     assert REKOR_SCHEME == "rekor-v2-inclusion-v1"
@@ -553,9 +582,23 @@ def test_cold_read_names_both_schemes_when_layered(tmp_path: Path) -> None:
     conn.commit()
     report = query.cold_read(conn)
     row = report[query.CLAIM_ANCHOR]
-    assert row.state == query.CHECKABLE
+    assert row.state == query.CHECKABLE_WITH_A_KEY
     assert REKOR_SCHEME in row.detail
     assert "rfc3161-sha256-v1" in row.detail
+    assert "trust roots" in row.detail
+
+
+def test_cold_read_unknown_scheme_is_not_checkable_and_does_not_name_tsa(
+    tmp_path: Path,
+) -> None:
+    conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
+    store.store_anchor_receipt(conn, "policy", 0, "custom-anchor-v1", b"opaque")
+    conn.commit()
+    report = query.cold_read(conn)
+    row = report[query.CLAIM_ANCHOR]
+    assert row.state == query.CHECKABLE_WITH_A_KEY
+    assert "custom-anchor-v1" in row.detail
+    assert "reg.anchor_tsa.verify_anchors" not in row.detail
 
 
 # ---------------------------------------------------------------------------

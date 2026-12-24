@@ -5354,11 +5354,16 @@ def _anchor_claim(
             f"epoch {epoch} of the {chain!r} chain: {', '.join(epoch_schemes)}"
             for (chain, epoch), epoch_schemes in by_epoch.items()
         )
-        # The Rekor receipts carry everything their check needs — entry,
-        # envelope and pinned log key — so a file holding them supports the
-        # claim from the file alone. The TSA tokens need trust roots the file
-        # does not carry.
-        fully_checkable = "rekor-v2-inclusion-v1" in schemes
+        # A file is CHECKABLE only when every scheme present verifies from the
+        # file alone (Rekor carries entry, envelope and pinned log key). TSA
+        # tokens need external trust roots; unknown schemes cannot be checked.
+        scheme_names = set(schemes)
+        fully_checkable = scheme_names == {"rekor-v2-inclusion-v1"}
+        has_tsa = "rfc3161-sha256-v1" in scheme_names
+        has_rekor = "rekor-v2-inclusion-v1" in scheme_names
+        unknown = sorted(
+            scheme_names - {"rekor-v2-inclusion-v1", "rfc3161-sha256-v1"}
+        )
         if fully_checkable:
             how = (
                 "Checking the Rekor proofs is reg.anchor_rekor.verify_anchors: "
@@ -5366,12 +5371,26 @@ def _anchor_claim(
                 "the TUF-pinned log key, so the whole check is file I/O plus "
                 "crypto."
             )
-        else:
+        elif has_tsa and has_rekor and not unknown:
+            how = (
+                "Checking the Rekor proofs is reg.anchor_rekor.verify_anchors "
+                "(self-contained); checking the TSA tokens is "
+                "reg.anchor_tsa.verify_anchors, which needs the TSA's trust "
+                "roots that this file does not carry, so the row is not "
+                "CHECKABLE from the file alone."
+            )
+        elif has_tsa and not unknown:
             how = (
                 "Checking them is reg.anchor_tsa.verify_anchors, and it needs "
                 "the TSA's trust roots, which this file does not carry: "
                 "without them the tokens are unread, not valid, which is why "
                 "this row is not CHECKABLE from the file alone."
+            )
+        else:
+            how = (
+                f"Unknown anchor scheme(s) present: {', '.join(unknown)}; "
+                "no built-in verifier covers them, so this row is not "
+                "CHECKABLE from the file alone."
             )
         return ColdReadClaim(
             claim=CLAIM_ANCHOR,

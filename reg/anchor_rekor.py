@@ -118,6 +118,7 @@ import base64
 import dataclasses
 import hashlib
 import json
+import math
 import sqlite3
 import urllib.request
 from enum import Enum
@@ -335,9 +336,15 @@ class HttpRekorClient(RekorClient):
                 f"Rekor url must be an https:// URL, got {url!r}. An entry "
                 "submitted over cleartext is submitted to whoever answered."
             )
-        if not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-            raise RekorError(f"timeout_s must be positive, got {timeout_s!r}.")
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise RekorError(f"timeout_s must be positive and finite, got {timeout_s!r}.")
         self._url = url.rstrip("/")
+        self._timeout_s = float(timeout_s)
 
     @property
     def base_url(self) -> str:
@@ -530,9 +537,11 @@ def _check_entry_binds_envelope(entry, envelope: bytes, head: bytes) -> None:
     if not isinstance(envelope_doc, dict):
         raise RekorError("the receipt's envelope is not a JSON object.")
     try:
-        payload = base64.b64decode(envelope_doc["payload"])
+        payload = base64.b64decode(envelope_doc["payload"], validate=True)
         payload_type = envelope_doc["payloadType"]
-        signature = base64.b64decode(envelope_doc["signatures"][0]["sig"])
+        signature = base64.b64decode(
+            envelope_doc["signatures"][0]["sig"], validate=True
+        )
     except (KeyError, IndexError, ValueError, TypeError) as exc:
         raise RekorError(
             f"the receipt's envelope is not a DSSE envelope: {exc}."
@@ -890,7 +899,7 @@ def _pinned_key_from_receipt(receipt: dict) -> PinnedLogKey:
     if not isinstance(log, dict):
         raise _CannotCheck("the receipt pins no log key.")
     try:
-        public_key_der = base64.b64decode(log["public_key_der"])
+        public_key_der = base64.b64decode(log["public_key_der"], validate=True)
         key = PinnedLogKey(
             base_url=str(log["base_url"]),
             operator=log.get("operator"),
@@ -984,7 +993,7 @@ def verify_anchors(conn: sqlite3.Connection) -> AnchorCheck:
             if not isinstance(receipt, dict) or receipt.get("scheme") != REKOR_SCHEME:
                 raise RekorError("not a Rekor anchor receipt.")
             entry = _parse_entry(_canonical(receipt["entry"]))
-            envelope = base64.b64decode(receipt["envelope"])
+            envelope = base64.b64decode(receipt["envelope"], validate=True)
             log_key = _pinned_key_from_receipt(receipt)
         except (ValueError, UnicodeDecodeError, KeyError, TypeError) as exc:
             findings.append(

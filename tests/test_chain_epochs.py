@@ -539,3 +539,35 @@ def test_signer_closes_epochs_at_the_boundary() -> None:
 def test_signer_refuses_a_non_key() -> None:
     with pytest.raises(ChainError):
         EpochSigner("not-a-key")  # type: ignore[arg-type]
+
+
+def test_malformed_key_id_is_could_not_evaluate_not_broken(v2, tmp_path) -> None:
+    work = tmp_path / "bad_key_id.sqlite"
+    shutil.copy(v2[0], work)
+    conn = store.connect(work)
+    conn.execute(
+        "UPDATE epoch_heads SET key_id = 'deadbeef' WHERE chain = 'policy' AND epoch = 0"
+    )
+    conn.commit()
+    report = verify_chain(store.connect(work), KEYRING)
+    assert report.state is ChainState.COULD_NOT_EVALUATE
+    assert _failures(report, "epoch-checkpoint", ChainState.COULD_NOT_EVALUATE)
+    assert not _failures(report, "epoch-head", ChainState.BROKEN)
+
+
+def test_malformed_epoch_row_does_not_cascade_head_break(v2, tmp_path) -> None:
+    work = tmp_path / "cascade.sqlite"
+    shutil.copy(v2[0], work)
+    conn = store.connect(work)
+    epoch_count = conn.execute(
+        "SELECT count(*) FROM epoch_heads WHERE chain = 'policy'"
+    ).fetchone()[0]
+    assert epoch_count >= 2
+    conn.execute(
+        "UPDATE epoch_heads SET key_id = '' WHERE chain = 'policy' AND epoch = 0"
+    )
+    conn.commit()
+    report = verify_chain(store.connect(work), KEYRING)
+    assert report.state is ChainState.COULD_NOT_EVALUATE
+    assert _failures(report, "epoch-checkpoint", ChainState.COULD_NOT_EVALUATE)
+    assert not _failures(report, "epoch-head", ChainState.BROKEN)

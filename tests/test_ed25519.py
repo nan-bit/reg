@@ -131,3 +131,34 @@ def test_sign_is_deterministic():
 def test_seed_bytes_agrees_with_the_check():
     """The constant and the refusal cannot drift apart unnoticed."""
     assert ed25519.seed_bytes() == ed25519.SEED_BYTES == 32
+
+
+def test_non_canonical_and_low_order_points_are_rejected():
+    """NEGATIVE. RFC 8032 §5.1.3/§5.1.7: reject y >= p, negative zero, low-order
+    points (identity/order-2/order-4), and non-canonical S >= L."""
+    p = ed25519._P
+    ell = ed25519._L
+
+    # Identity point (0, 1) with S=0 previously verified any message.
+    identity = (1).to_bytes(32, "little")
+    assert ed25519._decode_point(identity) is None
+    assert ed25519.verify(identity, b"anything", identity + (0).to_bytes(32, "little")) is False
+
+    # Order-2 point (0, p - 1) and order-4 point (sqrt(-1), 0).
+    ord2 = (p - 1).to_bytes(32, "little")
+    ord4 = (0).to_bytes(32, "little")
+    assert ed25519._decode_point(ord2) is None
+    assert ed25519._decode_point(ord4) is None
+
+    # Non-canonical y >= p and negative zero (x == 0, sign bit == 1).
+    non_canonical_y = p.to_bytes(32, "little")
+    neg_zero = (1 | (1 << 255)).to_bytes(32, "little")
+    assert ed25519._decode_point(non_canonical_y) is None
+    assert ed25519._decode_point(neg_zero) is None
+
+    # Non-canonical scalar S >= L.
+    seed = bytes.fromhex(VECTORS[0][0])
+    public = ed25519.public_key(seed)
+    good = ed25519.sign(seed, b"msg")
+    bad_s = good[:32] + ell.to_bytes(32, "little")
+    assert ed25519.verify(public, b"msg", bad_s) is False

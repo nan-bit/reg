@@ -1231,13 +1231,20 @@ def _verify_epochs(
             )
         ]
 
-    prev_head = GENESIS_EPOCH_HEAD
+    prev_head: bytes | None = GENESIS_EPOCH_HEAD
     for row, epoch in zip(rows, epochs):
         try:
             stored_head = bytes(row["head"])
             stored_root = bytes(row["merkle_root"])
             stored_sig = bytes(row["checkpoint_sig"])
-            public = bytes.fromhex(str(row["key_id"]))
+            raw_key_id = row["key_id"]
+            if not isinstance(raw_key_id, str):
+                raise ValueError("key_id must be a hex string")
+            public = bytes.fromhex(raw_key_id)
+            if len(public) != ed25519.PUBLIC_BYTES:
+                raise ValueError(
+                    f"key_id must be {ed25519.PUBLIC_BYTES} bytes, got {len(public)}"
+                )
         except (TypeError, ValueError):
             failures.append(
                 _epoch_failure(
@@ -1247,6 +1254,12 @@ def _verify_epochs(
                     f"epoch {epoch}: the epoch_heads row is malformed; the "
                     "checkpoint went unchecked.",
                 )
+            )
+            raw_head = row["head"]
+            prev_head = (
+                bytes(raw_head)
+                if isinstance(raw_head, (bytes, bytearray, memoryview))
+                else None
             )
             continue
         start = epoch * epoch_records
@@ -1301,17 +1314,18 @@ def _verify_epochs(
                         "checkpoint closed.",
                     )
                 )
-        head = hashlib.sha256(prev_head + root + stored_sig).digest()
-        if head != stored_head:
-            failures.append(
-                _epoch_failure(
-                    spec.role,
-                    "epoch-head",
-                    ChainState.BROKEN,
-                    f"epoch {epoch}: the head does not chain from the "
-                    "previous epoch's head.",
+        if prev_head is not None:
+            head = hashlib.sha256(prev_head + root + stored_sig).digest()
+            if head != stored_head:
+                failures.append(
+                    _epoch_failure(
+                        spec.role,
+                        "epoch-head",
+                        ChainState.BROKEN,
+                        f"epoch {epoch}: the head does not chain from the "
+                        "previous epoch's head.",
+                    )
                 )
-            )
         prev_head = stored_head
     return failures
 

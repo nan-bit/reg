@@ -60,6 +60,7 @@ import abc
 import base64
 import dataclasses
 import hashlib
+import math
 import sqlite3
 import urllib.request
 from enum import Enum
@@ -132,8 +133,13 @@ class HttpTsaClient(TsaClient):
                 f"TSA url must be an https:// URL, got {url!r}. A timestamp "
                 "fetched over cleartext is fetched from whoever answered."
             )
-        if not isinstance(timeout_s, (int, float)) or timeout_s <= 0:
-            raise AnchorError(f"timeout_s must be positive, got {timeout_s!r}.")
+        if (
+            isinstance(timeout_s, bool)
+            or not isinstance(timeout_s, (int, float))
+            or not math.isfinite(timeout_s)
+            or timeout_s <= 0
+        ):
+            raise AnchorError(f"timeout_s must be positive and finite, got {timeout_s!r}.")
         self._url = url
         self._timeout_s = float(timeout_s)
 

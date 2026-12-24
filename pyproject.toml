@@ -19,15 +19,17 @@ dependencies = [
     # verifies inclusion proofs and checkpoints with its models. OSV-checked
     # 2026-10-04 (issue #317): no known vulnerabilities.
     "sigstore==4.5.0",
+    # Direct imports used by reg/anchor_tsa.py and reg/anchor_rekor.py.
+    "cryptography>=43",
+    "sigstore-models==0.0.6",
 ]
 
-# Only shapely is load-bearing: polygon union and intersection is the actual
-# math. Everything else is substitutable, and a swap must be noted in the README
-# because reproducibility is part of what this project claims. sqlite3, hmac and
-# hashlib are stdlib on purpose — the artifact must open without a runtime.
-# rfc3161-client is the one exception, taken deliberately by issue #316 (epic
-# #313): DER-parsing an RFC 3161 response by hand is exactly the kind of
-# almost-right crypto plumbing this project refuses to own.
+# Only shapely is load-bearing for the core graph math. sqlite3, hmac and
+# hashlib are stdlib so an unanchored artifact opens without a crypto runtime.
+# rfc3161-client and sigstore (plus direct imports cryptography and
+# sigstore-models) are deliberate exceptions taken for epic #313: hand-parsing
+# DER/CMS timestamp tokens or Rekor inclusion proofs is the kind of crypto
+# plumbing this project refuses to own.
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

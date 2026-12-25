@@ -1,29 +1,4 @@
-"""The single-frame render: does it write a picture, and is the picture honest?
-
-Three kinds of test, and only the first is about matplotlib working.
-
-*It renders.* A non-empty PNG lands on disk, with and without an envelope, and
-two renders of the same frame are byte-identical — a figure in an audit artifact
-is subject to the same determinism rule as everything else here.
-
-*It does not lie about the layers.* The envelope is Layer A and cannot see the
-human; the human and the obstacles are Layer B. Every legend entry has to say
-which, Layer B has to be dashed, the palette entries have to stay distinct so a
-later phase cannot quietly reuse the computed envelope's colour for the declared
-one, and the envelope's label has to keep the word "under-approx.".
-
-*It says what it could not draw.* The negative tests: no `Limits` means no robot
-body, no `World` means no room and no human, `envelope=None` means no overlay —
-each is reported on the axes and returned to the caller rather than rendered as
-an empty scene. An empty or invalid envelope is refused outright, because a
-failed computation drawn as "no overlay" is indistinguishable from a caller who
-never asked for one.
-
-The `Agg` backend is selected before anything imports pyplot so the suite runs
-headless in CI. `reg.viz` itself never touches the global backend — it builds a
-`Figure` and attaches an Agg canvas by hand — but a test that assumed that would
-break the moment someone adds a pyplot call here.
-"""
+"""The single-frame render: does it write a picture, and is the picture honest?"""
 
 from __future__ import annotations
 
@@ -57,8 +32,6 @@ from reg.world import DEMO_WORLD  # noqa: E402
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
-#: Deliberately coarse: these tests are about the picture, not the envelope, and
-#: the defaults union ~20 000 polygons. Both are stated rather than inherited.
 ENVELOPE_SAMPLES = 8
 ENVELOPE_SUBSTEP_DT = 0.05
 
@@ -93,8 +66,7 @@ def patch_by_label(ax, needle: str):
 
 
 def count_by_colour(ax, colour: str) -> int:
-    """Patches drawn in `colour`. Only the first patch of a repeated element
-    carries a legend label, so the colour is what identifies the rest."""
+    """Patches drawn in `colour`. Only the first patch of a repeated element"""
     want = to_rgba(colour)[:3]  # RGB only: the alpha carries the fill, not the identity
     return sum(1 for p in ax.patches if tuple(p.get_edgecolor())[:3] == want)
 
@@ -104,11 +76,6 @@ def pixel_at(fig, ax, x: float, y: float, pixels: np.ndarray) -> np.ndarray:
     px, py = ax.transData.transform((x, y))
     row = pixels.shape[0] - 1 - int(round(py))  # the buffer's origin is top-left
     return pixels[row, int(round(px))]
-
-
-# --------------------------------------------------------------------------
-# It renders
-# --------------------------------------------------------------------------
 
 
 def test_render_frame_writes_a_non_empty_png(tmp_path) -> None:
@@ -181,8 +148,7 @@ def test_rendering_does_not_mutate_the_frame(tmp_path) -> None:
 
 
 def test_the_scene_is_drawn_to_scale() -> None:
-    """Unequal axes would show the human as an ellipse and every clearance in
-    the picture as a number other than the one it is."""
+    """Unequal axes would show the human as an ellipse and every clearance in"""
     ax = new_axes()
     frame = a_frame()
 
@@ -207,17 +173,7 @@ def test_one_patch_per_link_and_one_per_obstacle_is_drawn() -> None:
 
 
 def test_an_envelope_hole_stays_a_hole() -> None:
-    """A hole filled in is the picture claiming coverage the envelope lacks.
-
-    Checked in pixels rather than in the path object: Agg carves the hole out
-    with the non-zero winding rule, which only works while the interior ring
-    winds against the exterior one. `Path.contains_point` does not apply that
-    rule, so it would pass whether or not the picture is right.
-
-    Both rings are wound the same way on purpose. Shapely guarantees nothing
-    about ring orientation, and a polygon that arrives like this is exactly the
-    one whose hole silently fills in.
-    """
+    """A hole filled in is the picture claiming coverage the envelope lacks."""
     ccw_shell = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
     ccw_hole = [(-0.4, -0.4), (0.4, -0.4), (0.4, 0.4), (-0.4, 0.4)]
     annulus = Polygon(ccw_shell, [ccw_hole])
@@ -245,11 +201,6 @@ def test_an_envelope_hole_stays_a_hole() -> None:
     )
 
 
-# --------------------------------------------------------------------------
-# It does not lie about the layers
-# --------------------------------------------------------------------------
-
-
 def test_every_legend_entry_states_its_layer() -> None:
     ax = new_axes()
     frame = a_frame()
@@ -267,8 +218,7 @@ def test_every_legend_entry_states_its_layer() -> None:
 
 
 def test_the_envelope_is_labelled_an_under_approximation() -> None:
-    """reg/envelope.py: say "under-approximation" out loud wherever it is
-    reported. A shaded region otherwise reads as a boundary, and it is not one."""
+    """reg/envelope.py: say "under-approximation" out loud wherever it is"""
     ax = new_axes()
     frame = a_frame()
 
@@ -293,20 +243,13 @@ def test_layer_b_is_dashed_and_layer_a_is_not() -> None:
 
 
 def test_palette_colours_are_pairwise_distinct() -> None:
-    """Phase 3 adds a declared envelope and Phase 4 a CLAMP marker. If either
-    reuses a colour already in use, the one artifact whose job is to keep the
-    layers apart conflates two of them."""
+    """Phase 3 adds a declared envelope and Phase 4 a CLAMP marker. If either"""
     assert len(set(PALETTE.values())) == len(PALETTE), PALETTE
 
 
 def test_every_drawable_element_has_a_colour_and_a_layer() -> None:
     assert set(ELEMENT_LAYER) <= set(PALETTE), set(ELEMENT_LAYER) - set(PALETTE)
     assert set(ELEMENT_LAYER.values()) <= {"A", "B"}
-
-
-# --------------------------------------------------------------------------
-# It says what it could not draw
-# --------------------------------------------------------------------------
 
 
 def test_nothing_is_omitted_silently_when_everything_is_supplied() -> None:
@@ -320,9 +263,7 @@ def test_nothing_is_omitted_silently_when_everything_is_supplied() -> None:
 
 
 def test_missing_limits_and_world_are_announced_rather_than_guessed() -> None:
-    """The negative test for the picture's own completeness: a frame drawn with
-    no robot and no human must not look like a frame in which neither was
-    there."""
+    """The negative test for the picture's own completeness: a frame drawn with"""
     ax = new_axes()
 
     omissions = draw_frame(ax, a_frame())
@@ -347,8 +288,7 @@ def test_a_missing_envelope_alone_is_still_announced() -> None:
 
 
 def test_an_empty_envelope_is_refused() -> None:
-    """An empty envelope is a failed computation. Drawn as "no overlay" it is
-    indistinguishable from a caller who passed None on purpose."""
+    """An empty envelope is a failed computation. Drawn as "no overlay" it is"""
     with pytest.raises(ValueError, match="empty"):
         draw_frame(new_axes(), a_frame(), Polygon(), DEMO_WORLD.limits, DEMO_WORLD)
 
@@ -372,8 +312,7 @@ def test_a_non_geometry_envelope_is_refused() -> None:
 
 
 def test_a_propriostate_is_not_a_scene() -> None:
-    """Layer A alone has no human and no objects; drawing it as a frame would
-    produce a room with nobody in it and no way to tell that from the truth."""
+    """Layer A alone has no human and no objects; drawing it as a frame would"""
     state = ProprioState(t=0.0, q=np.array([0.1, 0.2]), qd=np.array([0.0, 0.0]), base_vel=None)
     with pytest.raises(TypeError, match="StateFrame"):
         draw_frame(new_axes(), state, None, DEMO_WORLD.limits, DEMO_WORLD)
@@ -393,8 +332,7 @@ def test_wrong_typed_limits_and_world_are_refused() -> None:
 
 
 def test_a_frame_whose_joints_do_not_match_the_limits_is_refused() -> None:
-    """numpy would broadcast a one-joint q across a two-link arm; the picture
-    would show a robot nobody described."""
+    """numpy would broadcast a one-joint q across a two-link arm; the picture"""
     frame = StateFrame(
         t=0.0,
         q=np.array([0.2]),

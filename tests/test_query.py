@@ -1,51 +1,4 @@
-"""The audit queries, and the boundary that makes Claim 2 mean anything.
-
-THE TESTS THIS FILE EXISTS FOR
-------------------------------
-Three, and everything else is support.
-
-**1. `test_importing_reg_query_does_not_import_the_stream`.** Claim 2 is "audit
-questions answered from the graph alone, no access to the original stream", and
-the word doing the work is *alone*. Nothing enforced it before issue #37: the
-queries lived inside `reg.bench`, which legitimately reads both sides, so the
-claim rested on a module's good manners. This test imports `reg.query` in a
-fresh interpreter and fails if `reg.stream`, `reg.scenarios`, `reg.sim`,
-`reg.world` — or `reg.graph` or `reg.bench`, which import them — reached
-`sys.modules`. It is the same shape of enforcement as
-`tests/test_layer_boundary.py`, for the same reason: a structural property that
-nothing can fail is a comment.
-
-**2. `test_the_occurrence_level_cannot_answer_the_separation_timeline`.** An
-empty result and an unanswerable question are different facts, and conflating
-them is the defect this repo exists to refuse. Asked for a per-frame timeline,
-an occurrence-level artifact must return `COULD-NOT-EVALUATE` **with a reason**
-— not `()`, which reads as "the robot was never near anything".
-
-**3. `test_the_timeline_check_says_no_when_the_graph_is_perturbed`.** The
-agreement tests below all pass on a healthy artifact, which proves nothing about
-whether they can fail. One distance shifted past `DISTANCE_TOL_M` has to come
-back `DISAGREE`.
-
-WHAT IS CHECKED AGAINST THE RAW STREAM, AND WHAT IS NOT
--------------------------------------------------------
-`separation_timeline`, `min_separation`, `time_of_closest_approach`,
-`did_contact_occur` and `frames_at_risk` are all answerable from the CSV by
-forward kinematics alone, so each is checked against it — through
-`reg.bench.check_level` and `reg.bench.ground_truth_from_csv` where those
-already exist, rather than through a second checker written here.
-
-`first_envelope_intersection` and `reachable_entities` are **not**, and the
-reason is `reg.bench.RESOLUTION_QUERIES`': the only ground truth available for
-them would be recomputing an envelope per frame with `reg.envelope`, which is
-the builder's own computation. A check whose ground truth reruns the code under
-test cannot fail. They are checked instead against invariants that *can* fail —
-that a visit is not invented, that two separate visits are not merged into one,
-and that a window before the entry does not contain the entity.
-
-Envelope parameters are coarse throughout (`_FAST`), copied from
-`tests/test_bench.py` for the reason it gives: cost is linear in
-`n_samples * horizon / substep_dt` and nothing here is about envelope fidelity.
-"""
+"""The audit queries, and the boundary that makes Claim 2 mean anything."""
 
 from __future__ import annotations
 
@@ -68,8 +21,6 @@ from reg.query import ANSWERED, QueryError
 from reg.scenarios import scenario
 from reg.tolerances import DISTANCE_TOL_M, TIME_TOL_S
 
-#: Copied from `tests/test_bench.py`: 4 samples is exactly the corner count for
-#: the two-link demo arm, so `compute_envelope` accepts it.
 _FAST = {
     "horizon": 0.05,
     "n_samples": 4,
@@ -78,41 +29,22 @@ _FAST = {
     "occurrence_resolution_s": graph.OCCURRENCE_TIME_RESOLUTION_S,
 }
 
-#: The one fixture that contacts. `did_contact_occur` agreeing on a run with no
-#: contact is agreement on a negative and proves nothing about whether it can
-#: fail, and `frames_at_risk` needs a run that actually gets close.
 SCENARIO = "contact"
 
-#: The declared run identity every artifact in this file is built with. Stated
-#: once: `graph.build` records it, and a value that varied per call would make
-#: two fixtures here two different runs.
 TEST_IDENTITY = RunIdentity.declare(
     run_start="2026-08-21T09:00:00Z",
     unit_id="unit-test-arm-1",
     operator_id="op-test",
 )
 
-#: What every build in this file states about the obligations
-#: `docs/limitations.md` §8 names (issue #125). Required at build with no
-#: default, and declared once here for `TEST_IDENTITY`'s reason: a value that varied
-#: per call would make two artifacts in this file two different runs. These
-#: tests are not about the disclosure keys — `tests/test_personal_data.py` and
-#: `tests/test_graph.py` are — so they state one and move on.
 TEST_DISCLOSURES = Disclosures.declare(
     worker_notice="not-given",
     dpia_reference=DPIA_NONE,
     operator_id_kind="pseudonym",
 )
 
-#: A separation the `contact` fixture crosses in both directions, so the at-risk
-#: interval set is neither empty nor the whole run. Stated here rather than
-#: taken from anywhere: what counts as risk is a property of a deployment, and
-#: `frames_at_risk` refuses to invent one.
 THRESHOLD_M = 0.5
 
-#: Modules `reg.query` must not be able to reach. The first four are named by
-#: issue #37; `reg.graph` and `reg.bench` are here because both import the first
-#: four, and an import is one attribute lookup away from a call.
 FORBIDDEN_MODULES = (
     "reg.stream",
     "reg.scenarios",
@@ -122,22 +54,12 @@ FORBIDDEN_MODULES = (
     "reg.bench",
 )
 
-#: Names that would mean the scene leaked into the query layer's namespace.
 FORBIDDEN_NAMES = ("World", "StateFrame", "Obstacle", "Scenario", "read_frames")
-
-
-# --------------------------------------------------------------------------
-# Fixtures. One build, module-scoped, shared by everything below.
-# --------------------------------------------------------------------------
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory) -> tuple[Path, Path]:
-    """One real build: `(csv, sqlite)`.
-
-    `bench._work_paths` is the one definition of where `run_scenario` puts its
-    files; restating the convention here would be a second definition of it.
-    """
+    """One real build: `(csv, sqlite)`."""
     work = tmp_path_factory.mktemp("query")
     run_scenario(SCENARIO, work, seed=0, **_FAST)
     return bench._work_paths(scenario(SCENARIO), work)
@@ -151,10 +73,6 @@ def artifact(built) -> Path:
 @pytest.fixture(scope="module")
 def truth(built) -> bench.GroundTruth:
     csv_path, _ = built
-    # `records=None`: this fixture's build is handed no record stream, so the
-    # Layer A questions in `RESOLUTION_QUERIES` are could-not-evaluate here.
-    # Stated rather than defaulted (issue #59) — a default would let a caller
-    # reach that state without saying so.
     return bench.ground_truth_from_csv(
         csv_path, scenario(SCENARIO).world, records=None
     )
@@ -191,18 +109,8 @@ def _copy(source: Path, target: Path, *statements: str) -> Path:
     return target
 
 
-# --------------------------------------------------------------------------
-# THE BOUNDARY. Claim 2's "alone", enforced rather than asserted in prose.
-# --------------------------------------------------------------------------
-
-
 def _reg_imports(source: str) -> set[str]:
-    """Every `reg.*` module an import statement in `source` names.
-
-    Factored out so the test below can be fed the condition it guards against —
-    a checker only ever run against a clean file has not been shown able to say
-    no at all.
-    """
+    """Every `reg.*` module an import statement in `source` names."""
     found: set[str] = set()
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Import):
@@ -241,13 +149,7 @@ def test_the_import_checker_can_say_no() -> None:
 
 
 def test_importing_reg_query_does_not_import_the_stream() -> None:
-    """The runtime half, and the stronger one: a fresh interpreter, and nothing
-    forbidden in `sys.modules` afterwards.
-
-    Stronger because it catches the *transitive* reach the source check cannot:
-    `import reg.graph` would put `reg.stream` one attribute away without ever
-    naming it here.
-    """
+    """The runtime half, and the stronger one: a fresh interpreter, and nothing"""
     code = (
         "import sys, reg.query; "
         "print(' '.join(sorted(m for m in sys.modules if m.startswith('reg'))))"
@@ -279,14 +181,7 @@ def test_the_query_namespace_binds_nothing_from_the_scene() -> None:
 def test_the_meta_keys_this_module_reads_are_the_ones_the_builder_writes(
     artifact: Path,
 ) -> None:
-    """The cost of that isolation, paid for with a test rather than tolerated.
-
-    `reg.query` names the `meta` keys it reads instead of importing them from
-    `reg.graph`, because importing the writer would defeat the point. A rename on
-    either side would otherwise turn every query into a could-not-evaluate months
-    later, so it fails here instead — the discipline `tests/test_tolerances.py`
-    uses on docs/lossiness.md.
-    """
+    """The cost of that isolation, paid for with a test rather than tolerated."""
     conn = store.connect(artifact)
     try:
         meta = store.all_meta(conn)
@@ -312,27 +207,12 @@ def test_the_meta_keys_this_module_reads_are_the_ones_the_builder_writes(
     assert query.META_OCCURRENCE_RESOLUTION == graph.META_OCCURRENCE_RESOLUTION
     assert query.META_ATTESTATION_RECORDS == graph.META_ATTESTATION_RECORDS
     assert query.META_ATTESTATION_RETENTION == graph.META_ATTESTATION_RETENTION
-    # The three disclosure keys (issues #125, #262). Asserted present as well as
-    # equal, unlike the two counts below: `graph.build` requires a `Disclosures`
-    # with no default, so every artifact this repository can build carries all
-    # three — and a rename on either side would turn the cold read's seventh row
-    # into a could-not-evaluate about a file that stated everything it was asked
-    # for.
     assert query.META_WORKER_NOTICE == graph.META_WORKER_NOTICE
     assert query.META_DPIA_REFERENCE == graph.META_DPIA_REFERENCE
     assert query.META_OPERATOR_ID_KIND == graph.META_OPERATOR_ID_KIND
-    # The two counts are written only where a record stream was supplied, so
-    # they are not asserted present in this artifact — which was built without
-    # one. Their *spelling* is still one contract with the builder, and with
-    # `reg.chain`, which names its own copies for the same reason.
     assert query.META_DECLARATION_COUNT == graph.META_DECLARATION_COUNT
     assert query.META_VERDICT_COUNT == graph.META_VERDICT_COUNT
     assert query.ATTESTATION_PRESENT == chain.ATTESTATION_PRESENT
-
-
-# --------------------------------------------------------------------------
-# Agreement with the raw stream, through the benchmark's own checker.
-# --------------------------------------------------------------------------
 
 
 def _check(
@@ -342,17 +222,7 @@ def _check(
     *,
     timestamp_resolution_s: float,
 ) -> str:
-    """One query's verdict, from `reg.bench.check_level`. Not a second checker.
-
-    docs/lossiness.md's agreement predicates are already implemented once, in the
-    benchmark, and issue #37 says to reuse them. Writing a comparison here would
-    be the same trap the whole issue is about, one level down.
-
-    `timestamp_resolution_s` is passed through without a default for the reason
-    `check_level` requires one: an artifact asked a timing question has to say
-    how precisely it records time, or it gets graded against a precision it
-    never claimed.
-    """
+    """One query's verdict, from `reg.bench.check_level`. Not a second checker."""
     spec = next(q for q in bench.RESOLUTION_QUERIES if q.name == name)
     return bench.check_level(
         spec, answers, truth, timestamp_resolution_s=timestamp_resolution_s
@@ -382,13 +252,7 @@ def test_the_separation_timeline_agrees_with_the_raw_stream(
 def test_the_timeline_check_says_no_when_the_graph_is_perturbed(
     artifact: Path, truth: bench.GroundTruth, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for every agreement assertion above it.
-
-    One distance shifted past `DISTANCE_TOL_M`. If this comes back `AGREE` the
-    checks in this file are decorative — they would pass for a query layer that
-    returned the wrong numbers as readily as for one that returned the right
-    ones.
-    """
+    """THE NEGATIVE TEST for every agreement assertion above it."""
     tampered = _copy(
         artifact,
         tmp_path / "tampered.sqlite",
@@ -447,16 +311,7 @@ def test_min_separation_and_the_contact_flag_agree_with_the_raw_stream(
 def test_frames_at_risk_covers_every_frame_the_stream_says_is_at_risk(
     artifact: Path, truth: bench.GroundTruth
 ) -> None:
-    """Query 3, against the per-frame threshold test docs/lossiness.md specifies.
-
-    The predicate spends the quantum the artifact advertises rather than
-    pretending it is not there: a frame whose *true* separation is within one
-    `DISTANCE_TOL_M` of the threshold may legitimately fall either side, because
-    the stored distance it was tested against is rounded to that. So the two
-    halves asserted are the two that carry no ambiguity — clearly-below frames
-    must be covered, clearly-above frames must not be — and a query off by more
-    than a quantum fails both.
-    """
+    """Query 3, against the per-frame threshold test docs/lossiness.md specifies."""
     answer = _ask(
         artifact, query.frames_at_risk, graph.HUMAN_ENTITY_ID, THRESHOLD_M
     )
@@ -492,21 +347,13 @@ def test_frames_at_risk_covers_every_frame_the_stream_says_is_at_risk(
 def test_frames_at_risk_counts_frames_by_the_period_not_by_the_rows(
     artifact: Path,
 ) -> None:
-    """docs/lossiness.md *Discarded* #10: the two questions that name frames
-    divide an interval by `frame_period_s`, because a row count would depend on
-    which frames happened to anchor an edge."""
+    """docs/lossiness.md *Discarded* #10: the two questions that name frames"""
     answer = _ask(
         artifact, query.frames_at_risk, graph.HUMAN_ENTITY_ID, THRESHOLD_M
     )
     period = answer.value.frame_period_s
     for interval in answer.value.intervals:
         assert interval.frames == round((interval.t_end - interval.t_start) / period) + 1
-
-
-# --------------------------------------------------------------------------
-# The two envelope queries. No CSV ground truth exists for them that would not
-# rerun the builder's own computation, so these are invariants that can fail.
-# --------------------------------------------------------------------------
 
 
 def test_the_first_intersection_is_the_first_intersects_row(artifact: Path) -> None:
@@ -532,15 +379,7 @@ def test_the_first_intersection_is_the_first_intersects_row(artifact: Path) -> N
 def test_two_separate_visits_are_not_merged_into_one(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for the interval merging.
-
-    Merging exists because an `INTERSECTS` edge closes and reopens on every
-    `AREA_QUANT_SIGFIGS` step of the overlap, and reporting 59 visits where the
-    human made one would be a wrong answer. A merge rule that swallowed a real
-    gap would be the opposite wrong answer and much worse — it would report the
-    entity inside the reachable set during seconds it had left. So: punch a hole
-    in the middle of the visit and the query must report two.
-    """
+    """THE NEGATIVE TEST for the interval merging."""
     answer = _ask(
         artifact, query.first_envelope_intersection, graph.HUMAN_ENTITY_ID
     )
@@ -587,21 +426,10 @@ def test_reachable_entities_is_a_set_over_the_window(artifact: Path) -> None:
     assert set(whole.value.entity_ids) <= set(whole.value.declared)
 
 
-# --------------------------------------------------------------------------
-# NEGATIVE: an artifact that cannot answer says so, with a reason.
-# --------------------------------------------------------------------------
-
-
 def test_the_occurrence_level_cannot_answer_the_separation_timeline(
     occurrence_view: Path,
 ) -> None:
-    """**The test this file exists for.** An empty result and an unanswerable
-    question are different facts.
-
-    Issue #36 measured exactly this at the benchmark. It moves here so that any
-    caller gets it: the occurrence layer holds events, not states, and the
-    intervals between them are precisely what it discarded.
-    """
+    """**The test this file exists for.** An empty result and an unanswerable"""
     answer = _ask(
         occurrence_view, query.separation_timeline, graph.HUMAN_ENTITY_ID
     )
@@ -620,8 +448,7 @@ def test_the_occurrence_level_cannot_answer_the_separation_timeline(
 def test_the_other_edge_only_queries_refuse_at_occurrence_level(
     occurrence_view: Path, name: str
 ) -> None:
-    """Every query that declares the edge layer refuses without it — not just
-    the one the benchmark happened to measure."""
+    """Every query that declares the edge layer refuses without it — not just"""
     conn = store.connect(occurrence_view)
     try:
         if name == "reachable_entities":
@@ -641,18 +468,13 @@ def test_the_other_edge_only_queries_refuse_at_occurrence_level(
 def test_the_occurrence_level_still_answers_what_it_can(
     occurrence_view: Path, truth: bench.GroundTruth
 ) -> None:
-    """The control. Without it, "the coarse level refuses" would be
-    indistinguishable from "the coarse level refuses everything", and the
-    resolution finding would say nothing."""
+    """The control. Without it, "the coarse level refuses" would be"""
     smallest = _ask(occurrence_view, query.min_separation, graph.HUMAN_ENTITY_ID)
     contact = _ask(occurrence_view, query.did_contact_occur, graph.HUMAN_ENTITY_ID)
     assert smallest.verdict == ANSWERED
     assert smallest.layer == query.OCCURRENCE_LAYER
     assert contact.verdict == ANSWERED and contact.value is True
     answers = bench.LevelAnswers(smallest.value, None, None, contact.value, None)
-    # This view records occurrences to 1.0 s, so that is the precision its
-    # answers are graded at. Neither question below is a timing question, but
-    # stating it is what keeps the coarse level from being asked a fine one.
     coarse = graph.OCCURRENCE_TIME_RESOLUTION_S
     assert (
         _check("min_separation", answers, truth, timestamp_resolution_s=coarse)
@@ -667,13 +489,7 @@ def test_the_occurrence_level_still_answers_what_it_can(
 def test_the_occurrence_answer_reports_the_coarse_tolerance(
     occurrence_view: Path,
 ) -> None:
-    """The ±1 s, carried on the answer rather than lost in the formatting.
-
-    The same question answers from either layer and the two are two orders of
-    magnitude apart. A caller given `2.0` with no tolerance would read it as
-    `TIME_TOL_S`-accurate, which is the fabricated digit docs/lossiness.md
-    forbids.
-    """
+    """The ±1 s, carried on the answer rather than lost in the formatting."""
     edge_answer_tolerance = TIME_TOL_S
     coarse = _ask(
         occurrence_view, query.time_of_closest_approach, graph.HUMAN_ENTITY_ID
@@ -687,13 +503,7 @@ def test_the_occurrence_answer_reports_the_coarse_tolerance(
 def test_the_closed_world_contact_answer_needs_the_rule_in_the_file(
     occurrence_view: Path, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for the occurrence layer's one closed-world reading.
-
-    "No `contact_began` row" means no contact **only** because the artifact
-    carries `occurrence_retention` saying one would have been written — the same
-    reason DSSAD's absent occurrence flag is readable. Strip the rule and the
-    answer must become a refusal, not `False`.
-    """
+    """THE NEGATIVE TEST for the occurrence layer's one closed-world reading."""
     stripped = _copy(
         occurrence_view,
         tmp_path / "no_rule.sqlite",
@@ -708,15 +518,7 @@ def test_the_closed_world_contact_answer_needs_the_rule_in_the_file(
 def test_a_query_does_not_fall_back_from_a_damaged_edge_layer(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """No cross-layer fallback inside one file, and this is where it would show.
-
-    The artifact holds both layers. Delete the edge layer's `SEPARATION` rows
-    and the occurrence layer's `closest_approach` is still sitting there with an
-    answer — a *correct* one, even. Taking it would mean the resolution of an
-    answer, and the tolerance reported beside it, are decided by which rows
-    happened to survive rather than by what the artifact is. Refusing is the
-    only thing that keeps `Answer.layer` an attribution.
-    """
+    """No cross-layer fallback inside one file, and this is where it would show."""
     damaged = _copy(
         artifact,
         tmp_path / "damaged.sqlite",
@@ -741,8 +543,7 @@ def test_a_query_does_not_fall_back_from_a_damaged_edge_layer(
 def test_an_artifact_with_no_rows_at_all_refuses_every_query(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """Silence is not agreement. An artifact stripped of both layers answers
-    nothing, and it must not answer *emptily*."""
+    """Silence is not agreement. An artifact stripped of both layers answers"""
     empty = _copy(
         artifact,
         tmp_path / "empty.sqlite",
@@ -768,31 +569,8 @@ def test_an_artifact_with_no_rows_at_all_refuses_every_query(
         assert answer.reason.strip(), answer.query
 
 
-# --------------------------------------------------------------------------
-# THE POINTWISE REACHABILITY QUESTION (issue #258).
-#
-# #257 retained the outer boundary where `GEOMETRY_RETENTION` already keeps the
-# inner polygon; this is the query that tests a point against it. The property
-# every test below is arranged around is the one the issue names:
-#
-#   **A RADIAL ANSWER MUST NEVER BE RETURNED WEARING A POINTWISE ONE'S CLOTHES.**
-#
-# `outer_radius` is on every retained row, so at a frame with no boundary a
-# plausible True/False is one column away. `test_a_frame_with_no_boundary_is_a_
-# could_not_evaluate` is the test that would catch it being reached for, and
-# `test_the_radius_still_answers_where_the_region_would_not` is what shows the
-# two answers genuinely differ — a point inside the radius and outside the
-# region, on the shipped fixture, which is the substitution made visible.
-# --------------------------------------------------------------------------
-
-
 def _first_retained_boundary(conn) -> tuple[float, str, object]:
-    """`(t, envelope_id, region)` for the first frame that keeps an outer one.
-
-    Read off the artifact rather than listed, because which frames
-    `GEOMETRY_RETENTION` covers is a property of the run and a hard-coded `t`
-    would pin this file to one scenario's transitions.
-    """
+    """`(t, envelope_id, region)` for the first frame that keeps an outer one."""
     row = conn.execute(
         "SELECT e.t_start AS t, n.node_id AS id, v.outer_wkb AS wkb FROM edge e "
         "JOIN node n ON n.node_key = e.dst_key "
@@ -834,12 +612,7 @@ def _uncovered_frame(conn) -> float:
 def test_a_point_inside_the_retained_boundary_answers_reachable(
     artifact: Path,
 ) -> None:
-    """The positive half. A point the region contains comes back *not excluded*.
-
-    The point is the region's own `representative_point()`, which shapely
-    guarantees lies inside it, so this asserts the query reads the retained
-    polygon rather than that a particular coordinate happens to be covered.
-    """
+    """The positive half. A point the region contains comes back *not excluded*."""
     conn = store.connect(artifact)
     try:
         t, envelope_id, region = _first_retained_boundary(conn)
@@ -859,13 +632,7 @@ def test_a_point_inside_the_retained_boundary_answers_reachable(
 def test_a_point_outside_the_retained_boundary_answers_not_reachable(
     artifact: Path,
 ) -> None:
-    """The negative half, and the direction that carries the safety claim.
-
-    The outer set over-covers, so *outside* is a sound exclusion — the robot
-    could not have been there. The point is the region's bounding box translated
-    by its own width and height, which is outside it by construction and is
-    derived from the file rather than invented.
-    """
+    """The negative half, and the direction that carries the safety claim."""
     conn = store.connect(artifact)
     try:
         t, _, region = _first_retained_boundary(conn)
@@ -882,15 +649,7 @@ def test_a_point_outside_the_retained_boundary_answers_not_reachable(
 
 
 def test_a_frame_with_no_boundary_is_a_could_not_evaluate(artifact: Path) -> None:
-    """**THE TEST THIS ISSUE EXISTS FOR.** No boundary, no pointwise answer.
-
-    The row at such a frame still carries `outer_radius`, and a radial verdict
-    computed from it would be a plausible True/False in this answer's shape that
-    nothing downstream could tell from a real one. So the verdict is
-    COULD-NOT-EVALUATE, the value is `None` — not `False`, which reads as *the
-    robot could not have reached it* — and the reason names the retention rule
-    that decided it.
-    """
+    """**THE TEST THIS ISSUE EXISTS FOR.** No boundary, no pointwise answer."""
     conn = store.connect(artifact)
     try:
         t = _uncovered_frame(conn)
@@ -914,15 +673,7 @@ def test_a_frame_with_no_boundary_is_a_could_not_evaluate(artifact: Path) -> Non
 def test_the_radius_still_answers_where_the_region_would_not(
     artifact: Path,
 ) -> None:
-    """The substitution, made visible — and the reason the two are not one query.
-
-    There are points inside `outer_radius` of the base and outside the retained
-    region: the outer set is a union of sectors, not a disc. At such a point the
-    exact answer is *excluded* and a radial one would have been *not excluded*,
-    which is the whole distinction between *not at that distance* and *not at
-    that point*. Issue #258 added a question and removed none, so the radius is
-    still on the row and still travels on the answer.
-    """
+    """The substitution, made visible — and the reason the two are not one query."""
     import math
 
     import shapely
@@ -960,14 +711,7 @@ def test_the_radius_still_answers_where_the_region_would_not(
 
 
 def test_the_answer_states_how_much_of_the_run_it_covers(artifact: Path) -> None:
-    """Coverage on the answer **and** on the refusal, so a *no* cannot be misread.
-
-    A caller has to be able to learn that a handful of the run's frames are
-    pointwise-answerable, or *this artifact cannot answer at t* reads as *the
-    robot could not have been there*. `pointwise_coverage` is public for the
-    same reason: the number that makes a refusal readable must be reachable
-    without an answer to hang it on.
-    """
+    """Coverage on the answer **and** on the refusal, so a *no* cannot be misread."""
     conn = store.connect(artifact)
     try:
         coverage = query.pointwise_coverage(conn)
@@ -998,16 +742,7 @@ def test_the_answer_states_how_much_of_the_run_it_covers(artifact: Path) -> None
 def test_the_answer_carries_the_layer_tag_the_file_holds(
     artifact: Path, mobile_built: tuple[Path, Path]
 ) -> None:
-    """The letter comes off the `HAS_ENVELOPE` edge, and is never inferred.
-
-    The spec's own `layer_tag` is the **weaker** of the two the question can
-    have, because a static letter cannot carry docs/sufficiency.md §5.1's
-    condition — the `(x, y)` is a room coordinate, so the answer is only as
-    strong as whatever put the robot in the room. The per-answer tag is the
-    file's, and the two fixtures here are the two cases: a bolted arm whose
-    bound came off its own limits, and a run whose base velocity came out of a
-    perceiver.
-    """
+    """The letter comes off the `HAS_ENVELOPE` edge, and is never inferred."""
     assert query.QUERIES["reached_point"].layer_tag == query.LAYER_B
 
     seen = {}
@@ -1039,21 +774,7 @@ def test_the_answer_carries_the_layer_tag_the_file_holds(
 def test_a_boundary_its_own_row_contradicts_is_a_could_not_evaluate(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE TAMPER NEGATIVE.** An exclusion must not rest on bytes the row denies.
-
-    No digest covers `outer_wkb` — `envelope_hash` is over the inner geometry
-    and the chain commits to records — so a boundary replaced by a smaller one
-    leaves `verify-chain` VERIFIED, and before this check the query then
-    answered *excluded* for a point the robot could have reached: a confident
-    false accusation, the one direction this query must never get wrong. The
-    file still contradicts itself, because `outer_area` beside the blob is the
-    original region's, and that disagreement is the only thing the reader can
-    check with nothing but the file.
-
-    The replacement is a 2 cm square about the region's own inside point, and
-    the queried point is inside the original region and outside the square, so
-    the preconditions below show the false accusation was genuinely available.
-    """
+    """**THE TAMPER NEGATIVE.** An exclusion must not rest on bytes the row denies."""
     import shapely
 
     conn = store.connect(artifact)
@@ -1106,15 +827,7 @@ def test_a_boundary_its_own_row_contradicts_is_a_could_not_evaluate(
 def test_the_agreement_check_passes_every_boundary_the_builder_wrote(
     artifact: Path, mobile_built: tuple[Path, Path]
 ) -> None:
-    """The positive half of the tamper check: it does not cry wolf.
-
-    The row's `outer_area` and `outer_radius` are both measured before the
-    region is placed, so on a posed frame the blob disagrees with each of them
-    by a rigid transform's float noise as well as by the rounding. Both
-    fixtures, every retained boundary, **both halves of the check** — the mobile
-    one is the run whose frames are posed — and each must answer, or the check
-    would refuse clean files and be switched off within a week.
-    """
+    """The positive half of the tamper check: it does not cry wolf."""
     for path in (artifact, mobile_built[1]):
         conn = store.connect(path)
         try:
@@ -1131,14 +844,7 @@ def test_the_agreement_check_passes_every_boundary_the_builder_wrote(
                     conn, inside.x, inside.y, float(row["t"])
                 )
                 if answer.verdict != ANSWERED:
-                    # Two transitions inside one quantum is a separate refusal
-                    # with its own test; it is not this check speaking.
                     assert "outer_area" not in answer.reason, answer.reason
-                    # Nor the radius half of it (issue #265). The mobile run's
-                    # frames are posed, so the stored radius is measured about
-                    # the origin before `_place` and compared here about the
-                    # centre the row states — which is where the float noise is,
-                    # and the reason this loop covers both fixtures.
                     assert "outer_radius" not in answer.reason, answer.reason
         finally:
             conn.close()
@@ -1147,18 +853,7 @@ def test_the_agreement_check_passes_every_boundary_the_builder_wrote(
 def _moved_boundary(
     source: Path, target: Path, *, repair_radius: bool
 ) -> tuple[Path, float, str, object, object]:
-    """A copy whose first retained boundary is the same region, somewhere else.
-
-    `(path, t, envelope_id, original, moved)`. The translation is the region's
-    own bounding-box width plus half a metre, so the two are disjoint and every
-    point of the original is a point the replacement excludes — a false
-    accusation available at each one, and far past `DISTANCE_TOL_M`.
-
-    `repair_radius=True` also writes the moved region's radius into the row, and
-    that copy is not a tamper test: it is what the file would have said with no
-    radius check at all, which is the only way to show the accusation was
-    genuinely on offer.
-    """
+    """A copy whose first retained boundary is the same region, somewhere else."""
     from shapely.affinity import translate
 
     conn = store.connect(source)
@@ -1191,20 +886,7 @@ def _moved_boundary(
 def test_a_boundary_moved_from_where_its_row_says_is_a_could_not_evaluate(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE MOVED-REGION NEGATIVE.** The area check alone lets this through.
-
-    A translation keeps the area exactly, so the comparison issue #258 shipped
-    passes the region without a word — and every point of it has shifted, so
-    points the robot could reach come back *excluded*. That is the one direction
-    this answer must not get wrong, and it is why the row's `outer_radius`, a
-    distance from the envelope's own centre, is the second half of the check.
-
-    The preconditions are the test. Without them this is a refusal with no
-    demonstration that anything was being refused: the first shows the area
-    comparison still passes the moved region, and the second shows what the file
-    says when only the radius check is missing — *excluded*, confidently, at a
-    point the original covers.
-    """
+    """**THE MOVED-REGION NEGATIVE.** The area check alone lets this through."""
     honest_path, t, envelope_id, original, moved = _moved_boundary(
         artifact, tmp_path / "moved-consistent.sqlite", repair_radius=True
     )
@@ -1273,13 +955,7 @@ def test_a_boundary_moved_from_where_its_row_says_is_a_could_not_evaluate(
 def test_the_moved_region_reaches_the_cold_read_as_a_could_not_evaluate(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """And the row an assessor reads carries the refusal, not a state around it.
-
-    `_reached_point_claim` probes the *first* retained boundary, which is the one
-    `_moved_boundary` moves, so the check the cold read runs is the check that
-    refuses — and the row reports what the query said rather than asserting a
-    state about a check nobody watched fail.
-    """
+    """And the row an assessor reads carries the refusal, not a state around it."""
     moved_path, _, envelope_id, _, _ = _moved_boundary(
         artifact, tmp_path / "moved-cold.sqlite", repair_radius=False
     )
@@ -1297,15 +973,7 @@ def test_the_moved_region_reaches_the_cold_read_as_a_could_not_evaluate(
 def test_a_boundary_no_radius_can_be_measured_from_refuses(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """A blob whose *row agrees with it* and whose extent is still not defined.
-
-    `reg.store.to_wkb` refuses an invalid geometry, so nothing this package
-    writes lands here — but the blob is uncovered by any digest, so a file
-    something else wrote can carry one, and with `outer_area` set to match it
-    the comparison above waves it through. `reg.envelope.outer_radius` then
-    raises rather than returning, and a caller asking about a point is owed an
-    answer or a reason: a traceback is neither.
-    """
+    """A blob whose *row agrees with it* and whose extent is still not defined."""
     import shapely
 
     conn = store.connect(artifact)
@@ -1314,8 +982,6 @@ def test_a_boundary_no_radius_can_be_measured_from_refuses(
     finally:
         conn.close()
 
-    # Self-intersecting and of positive area, so it survives the area check
-    # once the row is made to agree with it.
     ill_formed = shapely.Polygon(
         [(0, 0), (2, 0), (2, 2), (1, 2), (1, 1), (3, 1), (3, 3), (0, 3)]
     )
@@ -1350,16 +1016,7 @@ def test_a_boundary_no_radius_can_be_measured_from_refuses(
 def test_a_boundary_whose_centre_the_file_states_nowhere_refuses(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE NO-CENTRE NEGATIVE.** A check that could not run is not one that passed.
-
-    The containment test needs no centre — the retained region is already in the
-    room frame — but the agreement check does, and `outer_radius` is a length
-    about a point the artifact has to name. This fixture names the origin, so a
-    reader that resolved the absence to `(0, 0)` would answer *exactly* what the
-    honest file answers and nothing downstream could tell the two apart. That is
-    the reason the absence refuses instead, and it is the same rule
-    `reg.store.envelope_base_frame` states.
-    """
+    """**THE NO-CENTRE NEGATIVE.** A check that could not run is not one that passed."""
     conn = store.connect(artifact)
     try:
         t, envelope_id, region = _first_retained_boundary(conn)
@@ -1400,24 +1057,13 @@ def test_a_boundary_whose_centre_the_file_states_nowhere_refuses(
 def test_an_artifact_written_before_the_boundary_column_refuses(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE PRE-SCHEMA NEGATIVE.** No column is not *no region was retained*.
-
-    A file written against schema 13 had nowhere to put a boundary. Reporting
-    zero covered frames would say this build chose to retain none, which is a
-    decision somebody would have had to take. `pointwise_coverage` refuses and
-    the query reports a could-not-evaluate naming the schema; the arm is reached
-    through raw `sqlite3` because `store.connect` refuses such a file, which is
-    exactly how an assessor with an archive meets it.
-    """
+    """**THE PRE-SCHEMA NEGATIVE.** No column is not *no region was retained*."""
     import sqlite3 as _sqlite3
 
     older = _copy(artifact, tmp_path / "no-column.sqlite")
     conn = _sqlite3.connect(older)
     conn.row_factory = _sqlite3.Row
     try:
-        # The column is named in a CHECK, so `ALTER TABLE ... DROP COLUMN`
-        # refuses it. The table is rebuilt without it instead, which is the
-        # shape a schema-13 file actually has.
         conn.execute(
             "CREATE TABLE envelope_13 AS SELECT envelope_key, envelope_hash, "
             "area, geometry_wkb, config_key, horizon, source, outer_area, "
@@ -1449,8 +1095,7 @@ def test_an_artifact_written_before_the_boundary_column_refuses(
     ],
 )
 def test_a_point_that_is_not_a_point_is_a_caller_error(artifact: Path, args) -> None:
-    """A `QueryError` and not a refusal: the artifact would answer some other
-    point, so this is the asker's mistake and not the file's silence."""
+    """A `QueryError` and not a refusal: the artifact would answer some other"""
     conn = store.connect(artifact)
     try:
         with pytest.raises(QueryError):
@@ -1478,16 +1123,10 @@ def test_the_cli_answers_the_point_question(artifact: Path, capsys) -> None:
     assert "pointwise coverage:" in out
 
 
-# --------------------------------------------------------------------------
-# NEGATIVE: arguments the queries refuse, each naming what is available.
-# --------------------------------------------------------------------------
-
-
 def test_an_unknown_entity_is_refused_and_names_the_ones_present(
     artifact: Path,
 ) -> None:
-    """Not an empty answer: "absence of an entity from the graph is not evidence
-    of its absence from the room" (docs/lossiness.md *Unanswerable* #2)."""
+    """Not an empty answer: "absence of an entity from the graph is not evidence"""
     with pytest.raises(QueryError) as exc:
         _ask(artifact, query.separation_timeline, "human_0")
     message = str(exc.value)
@@ -1516,15 +1155,13 @@ def test_every_entity_query_refuses_an_unknown_entity(artifact: Path, fn) -> Non
 def test_a_threshold_that_is_not_a_positive_distance_is_refused(
     artifact: Path, threshold: float
 ) -> None:
-    """No default and no clamp. A threshold of zero is the contact question and
-    a non-finite one compares true against every interval in the file."""
+    """No default and no clamp. A threshold of zero is the contact question and"""
     with pytest.raises(QueryError):
         _ask(artifact, query.frames_at_risk, graph.HUMAN_ENTITY_ID, threshold)
 
 
 def test_a_window_outside_the_run_is_refused(artifact: Path) -> None:
-    """Refused rather than clamped: a clamped window answers about a different
-    time and says nothing about having done so."""
+    """Refused rather than clamped: a clamped window answers about a different"""
     conn = store.connect(artifact)
     try:
         first, last = query.run_interval(conn)
@@ -1541,11 +1178,7 @@ def test_a_window_outside_the_run_is_refused(artifact: Path) -> None:
 
 
 def test_a_partial_timeline_is_not_a_timeline(artifact: Path, tmp_path: Path) -> None:
-    """A separation layer with a hole in it is a could-not-evaluate.
-
-    A short list compared elementwise against anything else lines frame 40 up
-    against frame 41 and reports agreement or disagreement about neither.
-    """
+    """A separation layer with a hole in it is a could-not-evaluate."""
     conn = store.connect(artifact)
     try:
         times = query.frame_times(conn)
@@ -1564,21 +1197,11 @@ def test_a_partial_timeline_is_not_a_timeline(artifact: Path, tmp_path: Path) ->
     assert "frames" in answer.reason
 
 
-# --------------------------------------------------------------------------
-# The CLI. It formats; it does not answer.
-# --------------------------------------------------------------------------
-
-
 def test_list_names_every_supported_query(capsys) -> None:
     assert query.main(["--list"]) == query.EXIT_OK
     out = capsys.readouterr().out
     for name in query.QUERIES:
         assert "--" + name.replace("_", "-") in out
-    # And the ones that do not exist yet are named as absent rather than left
-    # to look like queries that returned nothing. `verify_chain` was on this
-    # list until issue #49; it is now a flag, and
-    # `test_the_query_list_names_verify_chain_and_what_is_still_absent` is what
-    # checks the list moved it rather than dropped it.
     assert "incident_report" in out
 
 
@@ -1605,8 +1228,7 @@ def test_the_cli_answers_a_scene_query(artifact: Path, capsys) -> None:
 def test_the_cli_exits_non_zero_and_says_why(
     artifact: Path, capsys, argv_tail: list[str]
 ) -> None:
-    """"Unknown query or entity exits non-zero naming what is available, never
-    empty output.\""""
+    """"Unknown query or entity exits non-zero naming what is available, never"""
     code = query.main([str(artifact), *argv_tail])
     captured = capsys.readouterr()
     assert code == query.EXIT_USAGE
@@ -1614,8 +1236,7 @@ def test_the_cli_exits_non_zero_and_says_why(
 
 
 def test_naming_no_query_lists_the_ones_that_exist(artifact: Path, capsys) -> None:
-    """Nothing is answered by default: a query layer that picked one would
-    answer a question nobody asked."""
+    """Nothing is answered by default: a query layer that picked one would"""
     code = query.main([str(artifact)])
     err = capsys.readouterr().err
     assert code == query.EXIT_USAGE
@@ -1625,9 +1246,7 @@ def test_naming_no_query_lists_the_ones_that_exist(artifact: Path, capsys) -> No
 def test_a_could_not_evaluate_has_its_own_exit_code(
     occurrence_view: Path, capsys
 ) -> None:
-    """Answered, could-not-evaluate and refused are three outcomes, so they are
-    three exit codes. Collapsing the middle one into either end is exactly the
-    conflation this module refuses one level up."""
+    """Answered, could-not-evaluate and refused are three outcomes, so they are"""
     code = query.main(
         [str(occurrence_view), "--separation-timeline", graph.HUMAN_ENTITY_ID]
     )
@@ -1652,49 +1271,25 @@ def test_a_file_that_is_not_an_artifact_is_refused(tmp_path: Path, capsys) -> No
 
 
 def test_render_is_pure_and_never_empty(artifact: Path) -> None:
-    """The CLI formats and the functions return. `render` reads no file, so an
-    answer can be formatted by a caller that did not fetch it."""
+    """The CLI formats and the functions return. `render` reads no file, so an"""
     answer = _ask(artifact, query.min_separation, graph.HUMAN_ENTITY_ID)
     text = query.render(answer)
     assert text.strip()
     assert query.render(answer) == text
 
 
-# --------------------------------------------------------------------------
-# --verify-chain and --tamper (issue #49).
-#
-# The walk itself is `tests/test_chain.py`'s. What is tested here is the CLI:
-# four exit codes for four different facts, the flags that are refused rather
-# than ignored, and the one import in `reg/query.py` that has to stay inside a
-# function or Claim 2's "alone" stops being a property of the import graph.
-# --------------------------------------------------------------------------
-
-#: The chain fixture's parameters. Stated here for the reason
-#: `tests/test_chain.py` states them: `emit_declarations` and `Enforcer` refuse
-#: to invent any of the three, and a coarser frame period is the same run looked
-#: at less often.
 CHAIN_DT = 0.1
 CHAIN_REPLAN_S = 0.5
 CHAIN_HORIZON_S = 0.5
 CHAIN_WATCHDOG_S = 1.0
 
-#: Fixed material, not a secret and not pretending to be one — the same
-#: discipline `tests/test_graph.py` uses, because `generate_keyring` is
-#: deliberately unseeded.
 CHAIN_KEYRING = chain.Keyring.from_material(
     policy=bytes(range(32)), enforcement=bytes(range(32, 64))
 )
 
 
 def _attested_build(tmp: Path, name: str) -> tuple[Path, Path]:
-    """Build `name` with its own record stream. `(artifact, keyring)`.
-
-    One definition, used by both attested fixtures below. Through
-    `graph.attestation_from_stream` rather than a second copy of the
-    policy/enforcer wiring, for the reason `tests/test_graph.py` gives: a
-    fixture that assembled the records differently from the way the CLI does
-    would be testing a run nobody can produce.
-    """
+    """Build `name` with its own record stream. `(artifact, keyring)`."""
     from dataclasses import replace as _replace
 
     from reg.sim import provenance
@@ -1710,15 +1305,9 @@ def _attested_build(tmp: Path, name: str) -> tuple[Path, Path]:
         replan_interval_s=CHAIN_REPLAN_S,
         declaration_horizon_s=CHAIN_HORIZON_S,
         watchdog_period_s=CHAIN_WATCHDOG_S,
-        # The same 0.05 the `graph.build` below is given. Spelled out for the
-        # reason that build spells its parameters out, and it must match it:
-        # one run, one discretisation (issue #106).
         substep_dt=0.05,
     )
     out = tmp / f"{name}.sqlite"
-    # The envelope parameters are spelled out rather than taken from `_FAST`,
-    # which names them the way `run_scenario` does; every call in this repo
-    # passes them explicitly so no test depends on a default staying put.
     graph.build(
         csv,
         out,
@@ -1737,39 +1326,18 @@ def _attested_build(tmp: Path, name: str) -> tuple[Path, Path]:
 
 @pytest.fixture(scope="module")
 def attested(tmp_path_factory) -> tuple[Path, Path]:
-    """`(artifact, keyring)` — one build with both record chains in it.
-
-    `declared_violation`: the policy declares it will stay inside q0 <= 0.8 and
-    then commands q0 out to 1.5, so the run holds a real
-    `declaration_action_mismatch` and a real CLAMP. The human is parked far away,
-    which is what makes this fixture the **negative** for the assumption check —
-    the report cites no Layer B fact and must therefore carry no assumption.
-    """
+    """`(artifact, keyring)` — one build with both record chains in it."""
     return _attested_build(tmp_path_factory.mktemp("verify-chain"), "declared_violation")
 
 
 @pytest.fixture(scope="module")
 def clean_attested(tmp_path_factory) -> tuple[Path, Path]:
-    """`(artifact, keyring)` for a run in which the policy kept its word.
-
-    `contact` states no fixed `declared_q_bounds`, so its policy declares exactly
-    the region its own upcoming configurations sweep — a true statement about
-    itself, and every action is PERMITted. It is the fixture two negatives need:
-    an incident report over a run with no incident must not raise, and the human
-    *does* enter the envelope here, so the report cites a Layer B fact and has to
-    populate `assumption` for it.
-    """
+    """`(artifact, keyring)` for a run in which the policy kept its word."""
     return _attested_build(tmp_path_factory.mktemp("clean-attested"), "contact")
 
 
 def test_the_chain_import_is_deferred() -> None:
-    """`reg.chain` reaches `reg.stream`, so `reg.query` may only import it
-    inside the function that needs it.
-
-    The runtime gate above already fails if this regresses — but it fails with
-    "importing reg.query pulled in reg.stream", which does not say what to do
-    about it. This one names the rule: the import stays in a function body.
-    """
+    """`reg.chain` reaches `reg.stream`, so `reg.query` may only import it"""
     tree = ast.parse(Path(query.__file__).read_text())
     module_level = set()
     for node in tree.body:  # only the top level, not ast.walk
@@ -1793,8 +1361,7 @@ def test_the_chain_import_is_deferred() -> None:
 
 
 def test_the_could_not_evaluate_spelling_is_one_string() -> None:
-    """`reg.chain` and `reg.query` reach the same third verdict, and a
-    vocabulary with two definitions is one that can drift."""
+    """`reg.chain` and `reg.query` reach the same third verdict, and a"""
     assert chain.ChainState.COULD_NOT_EVALUATE.value == COULD_NOT_EVALUATE
 
 
@@ -1804,9 +1371,6 @@ def test_the_cli_verifies_an_intact_chain(attested, capsys) -> None:
     out = capsys.readouterr().out
     assert code == query.EXIT_OK
     assert "VERIFIED" in out
-    # Both chains, and what was actually checked in each — a verdict with no
-    # counts beside it does not distinguish a walk over 250 records from a walk
-    # over none.
     assert "policy (Declaration)" in out
     assert "enforcement (Verdict)" in out
     assert "links checked" in out and "MACs checked" in out
@@ -1825,12 +1389,7 @@ def test_the_cli_verifies_an_intact_chain(attested, capsys) -> None:
 def test_the_cli_exits_broken_on_a_tampered_copy(
     attested, tmp_path: Path, capsys, spec: str, expected_in_output: str
 ) -> None:
-    """NEGATIVE, one per tamper mode, through the CLI a person actually runs.
-
-    Exit 3 and not 1: a chain that broke and a chain that could not be checked
-    are different facts, and a CI job that collapsed them would read a missing
-    keyring as a tampered artifact.
-    """
+    """NEGATIVE, one per tamper mode, through the CLI a person actually runs."""
     artifact, keyring = attested
     code = query.main(
         [
@@ -1848,8 +1407,6 @@ def test_the_cli_exits_broken_on_a_tampered_copy(
     assert code == query.EXIT_BROKEN
     assert "BROKEN" in out
     assert expected_in_output in out
-    # What was changed, printed beside the verdict: "BROKEN" on its own is not
-    # usable evidence.
     assert "tampered" in out
 
 
@@ -1891,8 +1448,7 @@ def test_the_cli_could_not_evaluate_without_a_key(attested, capsys) -> None:
 def test_the_cli_could_not_evaluate_on_an_artifact_with_no_records(
     artifact: Path, capsys
 ) -> None:
-    """NEGATIVE. The build in this file was handed no record stream, and an
-    artifact with nothing in it is not a verified artifact."""
+    """NEGATIVE. The build in this file was handed no record stream, and an"""
     code = query.main([str(artifact), "--verify-chain"])
     out = capsys.readouterr().out
     assert code == query.EXIT_COULD_NOT_EVALUATE
@@ -1917,8 +1473,7 @@ def test_the_cli_could_not_evaluate_on_an_artifact_with_no_records(
 def test_the_cli_refuses_a_flag_it_would_otherwise_drop(
     artifact: Path, capsys, argv_tail: list[str], match: str
 ) -> None:
-    """NEGATIVE. A flag silently ignored reads as one that was applied — and a
-    tamper spec nobody can parse must never come back as a clean verdict."""
+    """NEGATIVE. A flag silently ignored reads as one that was applied — and a"""
     code = query.main([str(artifact), *argv_tail])
     err = capsys.readouterr().err
     assert code == query.EXIT_USAGE
@@ -1942,14 +1497,7 @@ def test_render_chain_report_is_pure_and_names_every_chain(attested) -> None:
 
 
 def test_the_query_list_names_every_query_and_the_two_that_are_not_queries() -> None:
-    """`--list` is the vocabulary, and since issue #50 nothing on it is absent.
-
-    The three attestation queries print with the rest because they are
-    `Answer`-returning queries now; `--verify-chain` and `--incident` are named
-    below the table because neither returns an `Answer`. A name missing from this
-    list reads as a milestone that has not landed, which is how "no violations"
-    and "this build does not record violations" come to look the same.
-    """
+    """`--list` is the vocabulary, and since issue #50 nothing on it is absent."""
     text = query._list_text()
     assert "--verify-chain" in text
     assert "--tamper" in text
@@ -1961,51 +1509,13 @@ def test_the_query_list_names_every_query_and_the_two_that_are_not_queries() -> 
     assert "not implemented" not in text
 
 
-# --------------------------------------------------------------------------
-# THE ATTESTATION QUERIES AND THE INCIDENT REPORT (issue #50).
-#
-# The tests this section exists for, in order of how much they carry:
-#
-# **1. `test_no_attestation_query_touches_an_entity_bearing_edge`.** Every
-# attestation query is Layer A, and docs/sufficiency.md §2 makes that the
-# strongest claim the project makes: whether the policy honoured its own
-# declaration is answerable from certifiable evidence, independently of whether
-# perception was right. The test traces the SQL each query actually issues, so it
-# is a property of what runs rather than of what a docstring says — and it ships
-# with its negative, a scene query on the same artifact that the same trace
-# catches touching Layer B.
-#
-# **2. `test_the_incident_report_names_the_declaration_the_fault_the_clamp_and_a_
-# verified_chain`.** The money query, against the `declared_violation` fixture
-# and cross-checked against the records that fixture actually produced — not
-# against a synthetic pair, because the property being tested is a fact about
-# that run.
-#
-# **3. The three negatives the issue names.** A clean fixture reports no incident
-# and does not raise; a tampered artifact reports the broken chain *first*; and a
-# report citing a Layer B fact carries its assumption while one citing none
-# carries no assumption, which is what makes the assumption check able to fail at
-# all.
-# --------------------------------------------------------------------------
-
-#: An instant `declared_violation` is violating at and two declarations cover.
 INCIDENT_T = 3.5
 
-#: An instant `contact`'s human is inside the computed envelope at, and a
-#: declaration is in force at. The overlap runs t=2.0-3.4 in that fixture at
-#: these envelope parameters; the midpoint is inside it with room either side.
 CLEAN_T = 2.5
 
 
 def _records_of(path: Path):
-    """`(declarations, verdicts)` as the artifact holds them.
-
-    The tests below assert against the fixture rather than against a rebuilt
-    expectation, and these are the readers the rest of the repo uses. They are
-    deliberately **not** what `reg.query` reads with — see
-    `test_no_attestation_query_touches_an_entity_bearing_edge` and the module
-    header of `reg/query.py`.
-    """
+    """`(declarations, verdicts)` as the artifact holds them."""
     conn = store.connect(path)
     try:
         return store.read_declarations(conn), store.read_verdicts(conn)
@@ -2025,12 +1535,7 @@ def _report(path: Path, t: float, keyring) -> query.IncidentReport:
 
 
 def _traced(path: Path, fn, *args) -> list[str]:
-    """Every SQL statement one query issues, captured off the connection.
-
-    Traced rather than read off the source, because what matters is which tables
-    a query *touches at run time*. A helper that grew an entity join would pass
-    any check made against this file's imports and fail here.
-    """
+    """Every SQL statement one query issues, captured off the connection."""
     conn = store.connect(path)
     statements: list[str] = []
     conn.set_trace_callback(statements.append)
@@ -2042,24 +1547,13 @@ def _traced(path: Path, fn, *args) -> list[str]:
     return statements
 
 
-#: Edge types that name an `Entity`, derived from the schema rather than listed
-#: here: `reg.store.EDGE_SPECS` is the vocabulary's single definition and an
-#: edge type added without a layer decision has to fail this test, not slip
-#: through a hand-written tuple.
 LAYER_B_EDGE_TYPES = tuple(
     name for name, spec in store.EDGE_SPECS.items() if spec.layer == "B"
 )
 
 
 def test_no_attestation_query_touches_an_entity_bearing_edge(attested) -> None:
-    """**THE TEST OF THIS ISSUE.** docs/sufficiency.md §2, held at run time.
-
-    Every attestation query is Layer A, and that is worth more than a comment:
-    it means no perceptual error can make a policy that exceeded its declared
-    bound look like one that did not. So the SQL each one issues is captured and
-    checked — no `entity` table, no `occurrence` join, and no edge type
-    `reg.store.EDGE_SPECS` marks Layer B.
-    """
+    """**THE TEST OF THIS ISSUE.** docs/sufficiency.md §2, held at run time."""
     artifact, _ = attested
     declarations, _ = _records_of(artifact)
     assert declarations, "precondition failed: this fixture holds no declarations"
@@ -2089,11 +1583,7 @@ def test_no_attestation_query_touches_an_entity_bearing_edge(attested) -> None:
 def test_the_layer_check_says_no_when_it_is_pointed_at_a_scene_query(
     attested,
 ) -> None:
-    """NEGATIVE for the test above. A check that only ever passes proves nothing.
-
-    `separation_timeline` is Layer B by construction, so the same trace has to
-    catch it — otherwise the assertion above is passing because it cannot fail.
-    """
+    """NEGATIVE for the test above. A check that only ever passes proves nothing."""
     artifact, _ = attested
     blob = " ".join(
         _traced(artifact, query.separation_timeline, graph.HUMAN_ENTITY_ID)
@@ -2118,9 +1608,6 @@ def test_every_attestation_query_declares_layer_a(attested) -> None:
         _ask(artifact, query.declared_bound, INCIDENT_T),
         _ask(artifact, query.violations, (0.0, 5.0)),
         _ask(artifact, query.verdicts, declarations[0].declaration_id),
-        # `declared_violation` is 122 PERMITs and 129 CLAMPs and stops the robot
-        # at no point, so this one is ANSWERED with an empty list — which is the
-        # case the layer tag has to hold for too.
         _ask(artifact, query.acknowledgments),
     ):
         assert answer.verdict == ANSWERED, answer.reason
@@ -2132,13 +1619,7 @@ def test_every_attestation_query_declares_layer_a(attested) -> None:
 
 
 def test_declared_bound_reads_the_claim_the_policy_signed(attested) -> None:
-    """Against the fixture's own records, field for field.
-
-    `declared_violation` replans every 0.5 s with a 0.5 s horizon, so two claims
-    are in force at an instant that lands on a replan boundary — and both come
-    back. Picking one would be this module inventing a precedence rule nobody
-    signed.
-    """
+    """Against the fixture's own records, field for field."""
     artifact, _ = attested
     declarations, _ = _records_of(artifact)
     answer = _ask(artifact, query.declared_bound, INCIDENT_T)
@@ -2169,8 +1650,7 @@ def test_declared_bound_reads_the_claim_the_policy_signed(attested) -> None:
 
 
 def test_declared_bound_refuses_an_instant_no_declaration_covers(attested) -> None:
-    """NEGATIVE. A lapsed claim is not a claim, and the nearest one is a
-    statement the policy had stopped standing behind."""
+    """NEGATIVE. A lapsed claim is not a claim, and the nearest one is a"""
     artifact, _ = attested
     answer = _ask(artifact, query.declared_bound, 500.0)
     assert answer.verdict == COULD_NOT_EVALUATE
@@ -2190,13 +1670,7 @@ def test_declared_bound_refuses_an_instant_no_declaration_covers(attested) -> No
 def test_an_artifact_with_no_record_layer_refuses_every_attestation_query(
     artifact: Path, fn, args
 ) -> None:
-    """NEGATIVE, and the distinction the whole project is about.
-
-    The `artifact` fixture was built with no record stream. "This build stores
-    no verdicts" and "this run produced none" are the same empty table and
-    different facts, so the refusal names `meta[attestation_records]` rather
-    than coming back as an empty list.
-    """
+    """NEGATIVE, and the distinction the whole project is about."""
     answer = _ask(artifact, fn, *args)
     assert answer.verdict == COULD_NOT_EVALUATE
     assert answer.value is None
@@ -2206,14 +1680,7 @@ def test_an_artifact_with_no_record_layer_refuses_every_attestation_query(
 def test_an_attestation_query_refuses_an_artifact_missing_the_retention_rule(
     attested, tmp_path: Path
 ) -> None:
-    """NEGATIVE. Without the rule in the file, an empty result is silence.
-
-    The closed-world reading — "no commanded action here was refused" — is
-    licensed by `meta[attestation_retention]` saying every record the run
-    produced was stored. Strip it and the answer has to become a refusal, not
-    an empty tuple. Exactly the discipline `did_contact_occur` follows for
-    `occurrence_retention` one layer over.
-    """
+    """NEGATIVE. Without the rule in the file, an empty result is silence."""
     artifact, _ = attested
     stripped = _copy(
         artifact,
@@ -2230,12 +1697,7 @@ def test_an_attestation_query_refuses_an_artifact_missing_the_retention_rule(
 
 
 def test_violations_names_every_refused_action_with_its_fault(attested) -> None:
-    """Against the fixture: the exact set of `(t, fault_code)` the record holds.
-
-    docs/lossiness.md's agreement table gives this query no tolerance — a missed
-    or invented fault is a failure, not a near miss — so the comparison is set
-    equality against the verdicts the fixture actually signed.
-    """
+    """Against the fixture: the exact set of `(t, fault_code)` the record holds."""
     artifact, _ = attested
     _, records = _records_of(artifact)
     answer = _ask(artifact, query.violations, (0.0, 5.0))
@@ -2259,9 +1721,7 @@ def test_violations_names_every_refused_action_with_its_fault(attested) -> None:
 def test_violations_on_a_clean_run_is_an_answer_and_not_a_refusal(
     clean_attested,
 ) -> None:
-    """The other half of the three-state discipline. `contact`'s policy declares
-    exactly what it goes on to do, so the honest answer is an empty set —
-    ANSWERED with no actions, never a could-not-evaluate and never a raise."""
+    """The other half of the three-state discipline. `contact`'s policy declares"""
     artifact, _ = clean_attested
     answer = _ask(artifact, query.violations, (0.0, 5.0))
     assert answer.verdict == ANSWERED
@@ -2275,8 +1735,7 @@ def test_violations_on_a_clean_run_is_an_answer_and_not_a_refusal(
 
 
 def test_violations_refuses_a_backwards_window(attested) -> None:
-    """NEGATIVE. A backwards window matches no verdict, so it would come back as
-    'no action was refused' rather than as the mistake it is."""
+    """NEGATIVE. A backwards window matches no verdict, so it would come back as"""
     artifact, _ = attested
     with pytest.raises(QueryError, match="backwards"):
         _ask(artifact, query.violations, (4.0, 1.0))
@@ -2288,13 +1747,7 @@ def test_violations_refuses_a_backwards_window(attested) -> None:
 def test_verdicts_does_not_flatten_one_declaration_into_one_verdict(
     attested,
 ) -> None:
-    """Issue #43's property, read back out through the query API.
-
-    A verdict is per commanded action, so one declaration of this fixture is
-    adjudicated PERMIT and later CLAMP. A query that returned one verdict per
-    declaration would pass every other test here and would have lost *when* the
-    violation began — the demo sentence's second clause.
-    """
+    """Issue #43's property, read back out through the query API."""
     artifact, _ = attested
     declarations, records = _records_of(artifact)
     by_declaration: dict[str, set[str]] = {}
@@ -2326,9 +1779,7 @@ def test_verdicts_does_not_flatten_one_declaration_into_one_verdict(
 def test_verdicts_refuses_an_unknown_declaration_and_names_what_is_present(
     attested,
 ) -> None:
-    """NEGATIVE. Not an empty list: an empty adjudication list for a record
-    nobody signed reads as a claim enforcement never checked, which is a finding
-    and not an absence."""
+    """NEGATIVE. Not an empty list: an empty adjudication list for a record"""
     artifact, _ = attested
     declarations, _ = _records_of(artifact)
     with pytest.raises(QueryError) as exc:
@@ -2338,23 +1789,9 @@ def test_verdicts_refuses_an_unknown_declaration_and_names_what_is_present(
     assert declarations[0].declaration_id in message
 
 
-# --- the acknowledgment query: was the passivation cleared, and by whom -----
-#
-# Issue #247. The three-valued part is what these are about: an ANSWERED with
-# an empty list, an ANSWERED with every passivation carrying its record, and a
-# COULD-NOT-EVALUATE that must never read as "nobody acknowledged it".
-
-
 @pytest.fixture(scope="module")
 def acknowledged(tmp_path_factory) -> tuple[Path, Path]:
-    """`(artifact, keyring)` for the one shipped fixture whose operator clears.
-
-    `stale_declaration` goes silent from t=2.0, its last declaration expires,
-    enforcement passivates, and `AckPoint(2.5, ...)` is the operator saying why
-    it is safe to resume. The policy never speaks again, so the run holds a
-    passivation that was **acknowledged and never lifted** — which is the shape
-    the query has to answer about, not a tidier one.
-    """
+    """`(artifact, keyring)` for the one shipped fixture whose operator clears."""
     return _attested_build(
         tmp_path_factory.mktemp("acknowledged"), "stale_declaration"
     )
@@ -2363,19 +1800,7 @@ def acknowledged(tmp_path_factory) -> tuple[Path, Path]:
 def test_the_acknowledgment_query_names_the_passivation_and_who_cleared_it(
     acknowledged,
 ) -> None:
-    """**THE QUESTION ISSUE #247 EXISTS TO MAKE ASKABLE**, from the file alone.
-
-    Field for field against the records the fixture's own enforcer signed, not
-    against constants written here: the reason is the operator's sentence, the
-    instant is the one the acknowledgment was signed at, and the verdict named
-    is the one that actually passivated.
-
-    **`party` and `operator_id` are two fields on purpose.** The record is
-    signed under the enforcement key and carries no human field, so what the
-    artifact can attribute is the key-holding role; `operator_id` is separately
-    what the *build* was told (issue #83). Blending them would answer *by whom*
-    with a name nobody signed for.
-    """
+    """**THE QUESTION ISSUE #247 EXISTS TO MAKE ASKABLE**, from the file alone."""
     artifact, _ = acknowledged
     _, verdicts = _records_of(artifact)
     conn = store.connect(artifact)
@@ -2435,34 +1860,13 @@ def test_the_acknowledgment_query_names_the_passivation_and_who_cleared_it(
     assert record.verdict_id == passivation.verdict_id
 
 
-#: The two occurrence types `reg.graph._OccurrenceLog` writes when enforcement
-#: stops the robot: a refused declaration and a passivation entered on some
-#: other fault. Both are written once at the transition and not per frame, which
-#: is what makes their count comparable with a count of passivations.
 PASSIVATION_OCCURRENCES = ("declaration_vetoed", "safe_state_entered")
 
 
 def test_the_passivation_the_query_derives_is_the_one_the_occurrence_log_recorded(
     acknowledged,
 ) -> None:
-    """TWO DERIVATIONS OF ONE FACT, HELD AGAINST EACH OTHER.
-
-    `reg.query.acknowledgments` walks the verdict stream and decides where a
-    passivation opened and where it closed; `reg.graph`'s occurrence log decided
-    the same thing at build time, from the fault taxonomy rather than from the
-    outcome, and wrote it into the occurrence layer. Neither reads the other. If
-    they disagree, one of them is wrong about when the robot was stopped and a
-    reader has no way to tell which, so they are compared here rather than
-    trusted apart.
-
-    **The two rules are not the same rule.** The log passivates on
-    `fault in reg.enforce.PASSIVATING_FAULTS`; the query passivates on
-    `outcome in PASSIVATING_OUTCOMES`. They pick out the same verdicts only
-    because the one non-passivating fault is the one whose response is the
-    CLAMP — which is exactly the coincidence
-    `test_the_passivating_outcomes_are_the_enforcers` pins, and this is that
-    coincidence checked against a real run.
-    """
+    """TWO DERIVATIONS OF ONE FACT, HELD AGAINST EACH OTHER."""
     artifact, _ = acknowledged
     conn = store.connect(artifact)
     try:
@@ -2481,11 +1885,6 @@ def test_the_passivation_the_query_derives_is_the_one_the_occurrence_log_recorde
 
     value = _ask(artifact, query.acknowledgments).value
     assert len(value.passivations) == len(opened)
-    # The occurrence instant is quantized to `OCCURRENCE_TIME_RESOLUTION_S` and
-    # the record's is not — docs/lossiness.md Retained #5 stores a record's own
-    # `t` unquantized on purpose — so the comparison is at the coarser of the
-    # two. Comparing at TIME_TOL_S would be asserting that this level carries a
-    # precision it says it does not.
     for passivation, row in zip(value.passivations, sorted(opened, key=lambda r: r["t"])):
         assert passivation.t_start == pytest.approx(
             float(row["t"]), abs=graph.OCCURRENCE_TIME_RESOLUTION_S
@@ -2499,14 +1898,7 @@ def test_the_passivation_the_query_derives_is_the_one_the_occurrence_log_recorde
 def test_a_run_that_stopped_for_nothing_is_answered_and_not_a_refusal(
     clean_attested,
 ) -> None:
-    """AN EMPTY LIST THAT IS AN ANSWER, and the only one in this query.
-
-    `contact` declares exactly what it then does, so every action is PERMITted
-    and enforcement never stops the robot. Nothing needed acknowledging, so the
-    question is **closed** — reporting a could-not-evaluate here would make the
-    query unable to say that a run was clean, which is a finding it has to be
-    able to make.
-    """
+    """AN EMPTY LIST THAT IS AN ANSWER, and the only one in this query."""
     artifact, _ = clean_attested
     answer = _ask(artifact, query.acknowledgments)
     assert answer.verdict == ANSWERED, answer.reason
@@ -2518,16 +1910,7 @@ def test_a_run_that_stopped_for_nothing_is_answered_and_not_a_refusal(
 def test_a_passivation_nobody_acknowledged_is_a_could_not_evaluate_never_a_no(
     acknowledged, tmp_path: Path
 ) -> None:
-    """**THE NEGATIVE THIS QUERY EXISTS FOR.** Silence is not an acquittal.
-
-    Drop the acknowledgment row from a copy — the shape of an artifact built
-    from a run in which nobody told the enforcer anything — and the passivation
-    is still there and still unexplained. The answer must be a refusal that
-    names the verdict, not an `acknowledged=False` a reader would quote as *the
-    passivation was never acknowledged*. What the artifact records is what
-    enforcement was **told**: an operator who inspected the cell and never said
-    so leaves exactly this absence, and so does one who did nothing.
-    """
+    """**THE NEGATIVE THIS QUERY EXISTS FOR.** Silence is not an acquittal."""
     artifact, _ = acknowledged
     control = _ask(artifact, query.acknowledgments)
     assert control.verdict == ANSWERED, (
@@ -2551,14 +1934,7 @@ def test_a_passivation_nobody_acknowledged_is_a_could_not_evaluate_never_a_no(
 def test_an_acknowledgment_of_a_verdict_that_stopped_nothing_is_refused(
     acknowledged, tmp_path: Path
 ) -> None:
-    """THE OTHER NEGATIVE: a record the walk cannot place is not dropped.
-
-    Turn the passivating verdict into a PERMIT on a copy and the acknowledgment
-    names a verdict that opened no passivation. Placing it anyway would report a
-    passivation nobody made; dropping it would hide a signed record. So the
-    answer is a refusal naming the acknowledgment, and `Passivations.unmatched`
-    is where it stays visible.
-    """
+    """THE OTHER NEGATIVE: a record the walk cannot place is not dropped."""
     artifact, _ = acknowledged
     control = _ask(artifact, query.acknowledgments)
     ack_id = control.value.passivations[0].acknowledgment.ack_id
@@ -2578,26 +1954,14 @@ def test_an_acknowledgment_of_a_verdict_that_stopped_nothing_is_refused(
 
 
 def test_the_acknowledging_party_is_the_signing_role() -> None:
-    """`reg.query` may not import `reg.enforce`, so it spells the role itself.
-
-    The cost of that is paid here, exactly as it is for `PERMIT` and `VERIFIED`
-    above: a rename on the enforcement side would otherwise make every answer
-    attribute an acknowledgment to a party that no longer signs one.
-    """
+    """`reg.query` may not import `reg.enforce`, so it spells the role itself."""
     from reg import enforce
 
     assert query.ACKNOWLEDGING_PARTY == enforce.Acknowledgment.SIGNING_ROLE
 
 
 def test_the_passivating_outcomes_are_the_enforcers() -> None:
-    """The same discipline, one vocabulary over — and it is the derivation, not
-    a copy of the tuple.
-
-    `reg.enforce` passivates on every fault except `declaration_action_mismatch`,
-    whose response is the CLAMP. So *the outcomes that are neither PERMIT nor
-    CLAMP* and *the outcomes that passivate* are the same two strings, and this
-    fails if either side moves.
-    """
+    """The same discipline, one vocabulary over — and it is the derivation, not"""
     from reg import enforce
 
     assert set(query.PASSIVATING_OUTCOMES) == set(enforce.OUTCOMES) - {
@@ -2613,8 +1977,7 @@ def test_the_passivating_outcomes_are_the_enforcers() -> None:
 
 
 def test_verify_chain_is_reachable_from_the_query_api(attested) -> None:
-    """docs/plan.md Phase 7 lists it beside the other three, so it is beside
-    them — and it is the same walk, not a second one."""
+    """docs/plan.md Phase 7 lists it beside the other three, so it is beside"""
     artifact, _ = attested
     conn = store.connect(artifact)
     try:
@@ -2626,19 +1989,12 @@ def test_verify_chain_is_reachable_from_the_query_api(attested) -> None:
 
 
 def test_the_vocabularies_this_module_names_are_the_ones_that_define_them() -> None:
-    """`reg.query` cannot import `reg.enforce` or `reg.chain` at module level, so
-    it spells `PERMIT` and `VERIFIED` itself. The cost of that is paid here: a
-    rename on either side fails now rather than turning every incident report
-    into a false pass months later."""
+    """`reg.query` cannot import `reg.enforce` or `reg.chain` at module level, so"""
     from reg import enforce
 
     assert query.PERMITTED_OUTCOME in enforce.OUTCOMES
     assert query.CHAIN_VERIFIED == chain.ChainState.VERIFIED.value
     assert query.LAYER_A == "A" and query.LAYER_B == "B"
-    # Union over `possible_layers`, not over `spec.layer`: `HAS_ENVELOPE`'s layer
-    # is a set rather than one value, because it follows `Limits.source` and not
-    # the edge type (issue #84). The property being pinned is unchanged — the two
-    # strings `reg.query` spells out are exactly the ones `reg.store` writes.
     written = set().union(
         *(store.possible_layers(edge_type) for edge_type in store.EDGE_SPECS)
     )
@@ -2651,12 +2007,7 @@ def test_the_vocabularies_this_module_names_are_the_ones_that_define_them() -> N
 def test_the_incident_report_names_the_declaration_the_fault_the_clamp_and_a_verified_chain(
     attested,
 ) -> None:
-    """**THE MONEY TEST**, against the fixture and not a synthetic record.
-
-    docs/plan.md Phase 7's demo sentence, in four clauses and in order: what the
-    policy declared, where the commanded action left it, what enforcement did
-    about it, and that neither side rewrote the record.
-    """
+    """**THE MONEY TEST**, against the fixture and not a synthetic record."""
     artifact, _ = attested
     declarations, records = _records_of(artifact)
     report = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
@@ -2688,8 +2039,6 @@ def test_the_incident_report_names_the_declaration_the_fault_the_clamp_and_a_ver
         report.violation.t,
     )
 
-    # ...the time the violation began, over the whole record and not over a
-    # window this report chose for itself.
     refused = [v for v in records if v.outcome != "PERMIT"]
     assert report.first_refusal is not None
     assert report.first_refusal.t == min(v.t for v in refused)
@@ -2702,8 +2051,6 @@ def test_the_incident_report_names_the_declaration_the_fault_the_clamp_and_a_ver
     assert "Chain verified" in text
     assert f"{report.violation.t:.4f}" in text
 
-    # ...under GSN field names, which is what makes it liftable into a safety
-    # case rather than transcribable into one (docs/prior-art.md §7).
     for field in query.GSN_FIELDS:
         assert hasattr(report, field)
         assert f"{field}:" in text
@@ -2716,8 +2063,7 @@ def test_the_incident_report_names_the_declaration_the_fault_the_clamp_and_a_ver
 def test_a_clean_fixture_reports_no_incident_and_does_not_raise(
     clean_attested,
 ) -> None:
-    """NEGATIVE. "There was no incident" is an answer, and a query that raised on
-    a clean run could not be used to check whether a run was clean."""
+    """NEGATIVE. "There was no incident" is an answer, and a query that raised on"""
     artifact, _ = clean_attested
     report = _report(artifact, CLEAN_T, CHAIN_KEYRING)
 
@@ -2735,8 +2081,7 @@ def test_a_clean_fixture_reports_no_incident_and_does_not_raise(
 def test_a_t_incident_no_declaration_covers_is_a_could_not_evaluate_report(
     attested,
 ) -> None:
-    """NEGATIVE, and the distinction issue #41 already enforces for the scene
-    queries: an empty report and a refusal are different facts."""
+    """NEGATIVE, and the distinction issue #41 already enforces for the scene"""
     artifact, _ = attested
     report = _report(artifact, 500.0, CHAIN_KEYRING)
     assert report.verdict == COULD_NOT_EVALUATE
@@ -2752,14 +2097,7 @@ def test_a_t_incident_no_declaration_covers_is_a_could_not_evaluate_report(
 def test_a_tampered_artifact_reports_the_broken_chain_first(
     attested, tmp_path: Path
 ) -> None:
-    """NEGATIVE, and the ordering rule the issue makes explicit.
-
-    Produced with issue #49's `--tamper` rather than by editing a row here, so
-    the artifact under test is one the shipped tool makes. Every other line of
-    the report is a claim about a record whose integrity is now in question, and
-    a report that buried that at the bottom would be misleading in exactly the
-    way this project exists to prevent.
-    """
+    """NEGATIVE, and the ordering rule the issue makes explicit."""
     artifact, _ = attested
     tampered = chain.tamper(
         artifact,
@@ -2776,8 +2114,6 @@ def test_a_tampered_artifact_reports_the_broken_chain_first(
         f"{[c.name for c in report.clauses].index(query.CLAUSE_INTEGRITY)}, not "
         "first. Every clause after it is a claim about this record."
     )
-    # The integrity clause carries the chain's own state. BROKEN is a finding
-    # rather than a failure to look — what it must never be is a pass.
     assert report.clauses[0].verdict == chain.ChainState.BROKEN.value
     assert report.clauses[0].answered
 
@@ -2792,8 +2128,7 @@ def test_a_tampered_artifact_reports_the_broken_chain_first(
 def test_a_report_over_a_verified_chain_puts_the_integrity_clause_last(
     attested,
 ) -> None:
-    """The positive half of the ordering rule, so "first" is a decision the
-    report makes rather than a constant it always emits."""
+    """The positive half of the ordering rule, so "first" is a decision the"""
     artifact, _ = attested
     report = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
     assert report.clauses[-1].name == query.CLAUSE_INTEGRITY
@@ -2802,13 +2137,7 @@ def test_a_report_over_a_verified_chain_puts_the_integrity_clause_last(
 
 
 def test_a_report_with_no_keyring_is_not_a_pass(attested) -> None:
-    """NEGATIVE. Not having checked a MAC is not the same as having checked it.
-
-    The links are still walked, no MAC is checked, and the chain comes back
-    COULD-NOT-EVALUATE — which moves the integrity clause to the front, because
-    a report over a record nobody authenticated is exactly a report whose
-    integrity is in question.
-    """
+    """NEGATIVE. Not having checked a MAC is not the same as having checked it."""
     artifact, _ = attested
     report = _report(artifact, INCIDENT_T, None)
     assert report.integrity == chain.ChainState.COULD_NOT_EVALUATE.value
@@ -2827,9 +2156,7 @@ def test_a_report_with_no_keyring_is_not_a_pass(attested) -> None:
 def test_a_layer_b_fact_in_the_report_carries_its_assumption(
     clean_attested,
 ) -> None:
-    """`contact` puts the human inside the computed envelope during the window,
-    so the report cites a Layer B fact — and an incident report that quoted a
-    conditional claim as certifiable is the one thing Claim 3 exists to stop."""
+    """`contact` puts the human inside the computed envelope during the window,"""
     artifact, _ = clean_attested
     report = _report(artifact, CLEAN_T, CHAIN_KEYRING)
 
@@ -2847,21 +2174,12 @@ def test_a_layer_b_fact_in_the_report_carries_its_assumption(
     text = query.render_incident(report)
     assert "[B]" in text
     assert "Layer B" in text
-    # And the attestation half is unaffected by it — docs/sufficiency.md §2,
-    # visible in the output rather than asserted in a paragraph.
     assert report.clause(query.CLAUSE_DECLARED).layer == query.LAYER_A
     assert report.clause(query.CLAUSE_DECLARED).answered
 
 
 def test_a_report_citing_no_layer_b_fact_carries_no_assumption(attested) -> None:
-    """NEGATIVE for the test above, and the reason the check can fail at all.
-
-    `declared_violation` parks the human far away, so nothing intersects the
-    envelope and the report cites no Layer B evidence. An `assumption` that were
-    always populated would make the positive test vacuous — and would attach a
-    perception caveat to a finding that does not rest on perception, which is
-    the same error in the other direction.
-    """
+    """NEGATIVE for the test above, and the reason the check can fail at all."""
     artifact, _ = attested
     report = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
     assert report.scene == ()
@@ -2889,16 +2207,7 @@ def test_the_assumption_slot_is_populated_exactly_by_the_layer_b_evidence(
 def test_a_report_over_an_artifact_with_no_layer_b_edge_refuses_the_scene_clause(
     attested, tmp_path: Path
 ) -> None:
-    """NEGATIVE, and the third state for the Layer B clause specifically.
-
-    Strip the Layer B edges — leaving the record and its four Layer A edges
-    intact — and the scene clause must say it cannot tell, not that nobody was
-    there, while every attestation clause beside it still answers. That
-    asymmetry is the claim; here it is as two verdicts in one report.
-
-    Deleting the whole edge table would not test this: it would take the
-    `DECLARED` edges with it and the report would refuse for a different reason.
-    """
+    """NEGATIVE, and the third state for the Layer B clause specifically."""
     artifact, _ = attested
     stripped = _copy(
         artifact, tmp_path / "no_edges.sqlite", "DELETE FROM edge WHERE layer = 'B'"
@@ -2917,8 +2226,7 @@ def test_a_report_over_an_artifact_with_no_layer_b_edge_refuses_the_scene_clause
 
 
 def test_the_incident_report_is_deterministic(attested) -> None:
-    """Same artifact, same report. An audit artifact that answers differently on
-    two reads is not an audit artifact."""
+    """Same artifact, same report. An audit artifact that answers differently on"""
     artifact, _ = attested
     first = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
     second = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
@@ -2927,8 +2235,7 @@ def test_the_incident_report_is_deterministic(attested) -> None:
 
 
 def test_render_incident_is_pure_and_never_empty(attested) -> None:
-    """The CLI formats and the query returns. `render_incident` reads no file, so
-    a caller can format a report it did not fetch."""
+    """The CLI formats and the query returns. `render_incident` reads no file, so"""
     artifact, _ = attested
     report = _report(artifact, INCIDENT_T, CHAIN_KEYRING)
     text = query.render_incident(report)
@@ -2961,8 +2268,7 @@ def test_the_cli_prints_the_incident_report(attested, capsys) -> None:
 
 
 def test_the_cli_exits_could_not_evaluate_without_a_keyring(attested, capsys) -> None:
-    """Exit `1`, not `0`. A script that treated "could not check" as "checked and
-    fine" is the failure mode the three-state discipline exists to prevent."""
+    """Exit `1`, not `0`. A script that treated "could not check" as "checked and"""
     artifact, _ = attested
     code = query.main([str(artifact), "--incident", str(INCIDENT_T)])
     out = capsys.readouterr().out
@@ -2973,9 +2279,7 @@ def test_the_cli_exits_could_not_evaluate_without_a_keyring(attested, capsys) ->
 def test_the_cli_exits_broken_for_a_report_over_a_tampered_artifact(
     attested, tmp_path: Path, capsys
 ) -> None:
-    """Exit `3`. A broken chain outranks everything else the report managed to
-    say: the one thing a caller must not be able to do is read a report over an
-    altered record as a clean pass."""
+    """Exit `3`. A broken chain outranks everything else the report managed to"""
     artifact, keyring = attested
     tampered = chain.tamper(
         artifact, tmp_path / "cli_tampered.sqlite", "verdict:first:t=99.0"
@@ -2997,10 +2301,7 @@ def test_the_cli_exits_broken_for_a_report_over_a_tampered_artifact(
 def test_the_cli_reports_an_artifact_with_no_record_layer_rather_than_failing(
     artifact: Path, capsys
 ) -> None:
-    """The verification command of issue #50 runs `--incident` against an
-    artifact built without `--keyring`, which holds no attestation layer at all.
-    That is a could-not-evaluate with a stated reason and exit `1` — not a
-    crash, and emphatically not an empty report."""
+    """The verification command of issue #50 runs `--incident` against an"""
     code = query.main([str(artifact), "--incident", "3.5"])
     out = capsys.readouterr().out
     assert code == query.EXIT_COULD_NOT_EVALUATE
@@ -3058,37 +2359,8 @@ def test_the_cli_answers_the_verdicts_query(attested, capsys) -> None:
     assert "adjudication(s)" in out
 
 
-# --------------------------------------------------------------------------
-# ENCODING IS NOT RETENTION (issue #54).
-#
-# Two changes in `reg.store` — a 1 KiB page size, and not creating the record
-# tables for a build that was handed no record stream — that are supposed to
-# alter how the artifact is written and nothing else. "Nothing else" is not a
-# property of a diff; it is a property that has to be checked, and the check is
-# equality: the same stream built under either encoding answers every supported
-# question with the *same* `Answer`, not with one that agrees within tolerance.
-#
-# The capability the second change could plausibly have cost is the #48
-# distinction, which #52's incident report depends on: "this build was given no
-# record stream" and "a run that produced none" are different facts, and the
-# tables are now absent in the first case. `meta[attestation_records]` still
-# carries it, and the two tests at the end of this section are what say so.
-# --------------------------------------------------------------------------
-
-
 def _every_query(conn, *, declaration_id: str = "any-declaration-id") -> tuple:
-    """Every supported question, asked with fixed arguments. One tuple.
-
-    `query.QUERIES` is iterated rather than listed so a query added later is
-    covered here without anybody remembering to add it — the arguments are
-    keyed by name and a missing key is a `KeyError`, not a silently skipped
-    query.
-
-    `declaration_id` defaults to one no build produces, because the artifacts
-    this is asked of hold no record layer and the refusal *is* the answer. An
-    attested artifact refuses that id as a caller error before any query runs,
-    so a caller with one passes a declaration the file actually holds.
-    """
+    """Every supported question, asked with fixed arguments. One tuple."""
     arguments = {
         "separation_timeline": (graph.HUMAN_ENTITY_ID,),
         "first_envelope_intersection": (graph.HUMAN_ENTITY_ID,),
@@ -3097,10 +2369,6 @@ def _every_query(conn, *, declaration_id: str = "any-declaration-id") -> tuple:
         "min_separation": (graph.HUMAN_ENTITY_ID,),
         "time_of_closest_approach": (graph.HUMAN_ENTITY_ID,),
         "did_contact_occur": (graph.HUMAN_ENTITY_ID,),
-        # The base's own origin at the run's first instant, which every build
-        # here retains a boundary for (`GEOMETRY_RETENTION` keeps both ends of
-        # the run). Two coordinates and a time, so the answer is the same one
-        # under either encoding or neither is.
         "reached_point": (0.0, 0.0, 0.0),
         "declared_bound": (1.0,),
         "violations": ((0.0, 5.0),),
@@ -3113,13 +2381,7 @@ def _every_query(conn, *, declaration_id: str = "any-declaration-id") -> tuple:
 
 
 def _build_at(csv_path: Path, out: Path, *, page_size: int, always_create: bool):
-    """Build `csv_path` under a named encoding. Returns the artifact path.
-
-    `always_create=True` is the pre-#54 behaviour — the record tables created
-    whether or not there is anything to put in them — reproduced by wrapping
-    `store.create` rather than by keeping a second schema around, so what is
-    compared is this build with one boolean flipped.
-    """
+    """Build `csv_path` under a named encoding. Returns the artifact path."""
     real_create = store.create
     real_page_size = store.PAGE_SIZE
 
@@ -3133,17 +2395,7 @@ def _build_at(csv_path: Path, out: Path, *, page_size: int, always_create: bool)
             csv_path,
             out,
             scenario(SCENARIO).world.limits,
-            # `bench.BENCH_IDENTITY`, not this file's, because the artifact this
-            # one is compared against row-for-row is a `run_scenario` build.
-            # The declared identity lands in `meta` and on every occurrence row
-            # (issue #83), so two different ones would make these two artifacts
-            # two different runs and the comparison would be about that rather
-            # than about the encoding.
             identity=bench.BENCH_IDENTITY,
-            # And `bench.BENCH_DISCLOSURES` beside it, for the same reason:
-            # the three keys issue #125 added land in `meta`, so a different
-            # set here would show up as a `meta` difference the encoding did
-            # not cause.
             disclosures=bench.BENCH_DISCLOSURES,
             human_radius=scenario(SCENARIO).world.human_radius,
             horizon=_FAST["horizon"],
@@ -3167,12 +2419,7 @@ def old_encoding(built, tmp_path_factory) -> Path:
 
 
 def test_the_two_encodings_hold_the_same_rows(artifact: Path, old_encoding: Path) -> None:
-    """Row for row, table for table — except the two the new one does not create.
-
-    The strongest form of "no behavioural change" available without a second
-    checkout: the same stream, the same seed, one boolean and one page size
-    apart, and every row of every table identical.
-    """
+    """Row for row, table for table — except the two the new one does not create."""
     new_conn = store.connect(artifact)
     old_conn = store.connect(old_encoding)
     try:
@@ -3193,8 +2440,6 @@ def test_the_two_encodings_hold_the_same_rows(artifact: Path, old_encoding: Path
             ]
             assert new_rows == old_rows, f"{table} differs between the encodings"
 
-        # And the two tables the new encoding leaves out held nothing anyway,
-        # which is the entire justification for leaving them out.
         for table in sorted(store.RECORD_TABLE_NAMES):
             assert (
                 old_conn.execute(f"SELECT count(*) AS n FROM {table}").fetchone()["n"]
@@ -3208,12 +2453,7 @@ def test_the_two_encodings_hold_the_same_rows(artifact: Path, old_encoding: Path
 def test_every_query_answers_identically_under_either_encoding(
     artifact: Path, old_encoding: Path
 ) -> None:
-    """Equality, not agreement within tolerance. All ten, refusals included.
-
-    The three attestation queries refuse on both, and the refusals have to be
-    the *same* refusal: a build with no record stream and no record tables must
-    not start saying something new about why it cannot answer.
-    """
+    """Equality, not agreement within tolerance. All ten, refusals included."""
     new_conn = store.connect(artifact)
     old_conn = store.connect(old_encoding)
     try:
@@ -3234,12 +2474,7 @@ def test_every_query_answers_identically_under_either_encoding(
 
 @pytest.fixture(scope="module")
 def empty_record_stream(built, tmp_path_factory) -> Path:
-    """A build handed a record stream that holds nothing.
-
-    The other side of the distinction: `meta[attestation_records]` is `present`,
-    the record tables exist, and they are empty because the run produced
-    nothing — not because nobody was asked.
-    """
+    """A build handed a record stream that holds nothing."""
     csv_path, _ = built
     out = tmp_path_factory.mktemp("empty-records") / "empty.sqlite"
     graph.build(
@@ -3264,12 +2499,7 @@ def empty_record_stream(built, tmp_path_factory) -> Path:
 def test_a_build_with_no_record_stream_creates_no_record_tables(
     artifact: Path, empty_record_stream: Path
 ) -> None:
-    """The saving, asserted beside the fact it must not have cost.
-
-    Two artifacts, both holding zero declarations and zero verdicts. One was
-    offered a record stream and one was not, and that — not the presence of the
-    tables — is what `meta[attestation_records]` says.
-    """
+    """The saving, asserted beside the fact it must not have cost."""
     absent = store.connect(artifact)
     empty = store.connect(empty_record_stream)
     try:
@@ -3287,16 +2517,7 @@ def test_a_build_with_no_record_stream_creates_no_record_tables(
 def test_the_incident_report_still_tells_the_two_empty_runs_apart(
     artifact: Path, empty_record_stream: Path
 ) -> None:
-    """NEGATIVE, and the one the saving had to survive (issues #48, #52, #54).
-
-    Neither artifact can produce an incident report, and they must not fail to
-    for the same reason. The build that was handed no record stream is refused
-    on `meta[attestation_records]` and says so in as many words; the build that
-    was handed an empty one holds a record layer and refuses because that layer
-    states nothing in force at the instant asked about. If the second sentence
-    ever becomes the first, the artifact has lost the ability to say which of
-    the two happened, and no number of saved bytes is worth that.
-    """
+    """NEGATIVE, and the one the saving had to survive (issues #48, #52, #54)."""
     no_stream = _ask(artifact, query.incident_report, 3.5, None)
     produced_none = _ask(empty_record_stream, query.incident_report, 3.5, None)
 
@@ -3308,8 +2529,6 @@ def test_the_incident_report_still_tells_the_two_empty_runs_apart(
     assert query.META_ATTESTATION_RECORDS not in produced_none.reason
     assert no_stream.reason != produced_none.reason
 
-    # The chain clause tells them apart too, and it is the clause an assessor
-    # reads first when it did not verify.
     could_not = chain.ChainState.COULD_NOT_EVALUATE.value
     assert no_stream.integrity == produced_none.integrity == could_not
     absent_text = "\n".join(c.text for c in no_stream.clauses)
@@ -3318,19 +2537,6 @@ def test_the_incident_report_still_tells_the_two_empty_runs_apart(
     assert "no record stream" not in empty_text
 
 
-# --------------------------------------------------------------------------
-# THE SURROGATE KEYS (issue #55), from the query side.
-#
-# `node_key` is storage. Two properties have to hold for that sentence to be
-# true, and neither is provable by the answers alone: the numbering must not
-# reach any answer, and no answer may cite a surrogate where it used to cite an
-# identifier.
-# --------------------------------------------------------------------------
-
-#: Every column in the schema that holds a `node.node_key`. Listed rather than
-#: derived, because the point of the test below is to renumber **all** of them:
-#: a derivation that missed one would renumber a consistent artifact into a
-#: consistent artifact and prove nothing.
 _KEY_COLUMNS: dict[str, tuple[str, ...]] = {
     "node": ("node_key",),
     "robot_config": ("config_key",),
@@ -3342,18 +2548,11 @@ _KEY_COLUMNS: dict[str, tuple[str, ...]] = {
     "verdict": ("verdict_key", "declaration_key"),
 }
 
-#: Far above any key a build allocates, so the shift collides with nothing.
 _RENUMBER_BY = 1_000_000
 
 
 def _renumber(source: Path, target: Path, *tables: str) -> Path:
-    """A copy of `source` with the surrogate keys of `tables` shifted.
-
-    Given every table, the artifact is renumbered and stays consistent — the
-    same nodes with different integers on them. Given a subset, it is
-    *inconsistent*, which is how the negative below feeds this check the
-    condition it guards against.
-    """
+    """A copy of `source` with the surrogate keys of `tables` shifted."""
     import shutil
 
     shutil.copyfile(source, target)
@@ -3375,20 +2574,7 @@ def _renumber(source: Path, target: Path, *tables: str) -> Path:
 def test_renumbering_the_surrogate_keys_changes_no_answer(
     attested, tmp_path: Path
 ) -> None:
-    """**Equality, not agreement within tolerance.** Every query, both layers.
-
-    The strongest available statement that `node_key` is an encoding detail: the
-    same artifact with every surrogate shifted by a million answers every
-    supported question with the identical value, refusals and reasons included,
-    and produces the identical incident report. If any join, index or answer had
-    come to depend on the numbering — or if a `node_key` had leaked into a field
-    that used to carry an identifier — the two would differ.
-
-    It compares the artifact against itself rather than against a recorded
-    answer set, which is what keeps it a statement about the *encoding*: a
-    golden would also fail on a shapely upgrade that moved a polygon by a
-    nanometre, and would then report that as an encoding regression.
-    """
+    """**Equality, not agreement within tolerance.** Every query, both layers."""
     artifact, _ = attested
     renumbered = _renumber(
         artifact, tmp_path / "renumbered.sqlite", *_KEY_COLUMNS
@@ -3420,13 +2606,7 @@ def test_renumbering_the_surrogate_keys_changes_no_answer(
 def test_a_half_renumbered_artifact_is_refused_rather_than_answered(
     attested, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE for the test above. It has to be able to fail.
-
-    Shifting the `edge` endpoints and nothing else leaves every edge pointing at
-    a node that is not there. The scene queries must **refuse** — the artifact
-    holds rows it cannot resolve, which is a could-not-evaluate — and must not
-    quietly answer from an edge layer whose endpoints resolve to nothing.
-    """
+    """THE NEGATIVE for the test above. It has to be able to fail."""
     artifact, _ = attested
     broken = _renumber(artifact, tmp_path / "half.sqlite", "edge")
 
@@ -3442,14 +2622,7 @@ def test_a_half_renumbered_artifact_is_refused_rather_than_answered(
 
 
 def _every_attested_query(conn) -> tuple:
-    """`_every_query`, with a `declaration_id` this artifact actually holds.
-
-    `_every_query`'s fixed id is deliberately one no build produces — it is
-    asked of an artifact with no record layer, where the refusal is the answer.
-    On an attested artifact that same id is a `QueryError` before any query
-    runs, so query 7 is asked about a real declaration here and the attestation
-    half of the comparison is a comparison of answers rather than of raisers.
-    """
+    """`_every_query`, with a `declaration_id` this artifact actually holds."""
     return _every_query(conn, declaration_id=query.declaration_ids(conn)[0])
 
 
@@ -3462,15 +2635,7 @@ def _every_query_on(path: Path) -> tuple:
 
 
 def test_no_answer_cites_a_surrogate_key(attested) -> None:
-    """Issue #52's output, after issue #55: readable identifiers, never integers.
-
-    `declared_violation-verdict-00150` is what an assessor reads and what
-    `docs/` quotes. Every id-shaped field of every answer and of the incident
-    report is checked against the artifact's own `node` table, so a field that
-    started returning `147` fails here rather than in somebody's PDF — and a
-    field returning an id the artifact does not hold fails too, which is the
-    other way a resolved join can go wrong.
-    """
+    """Issue #52's output, after issue #55: readable identifiers, never integers."""
     import dataclasses
 
     artifact, _ = attested
@@ -3513,9 +2678,6 @@ def test_no_answer_cites_a_surrogate_key(attested) -> None:
                 continue
             assert isinstance(one, str), f"{name} came back as {one!r}, not an id"
             assert not one.isdigit(), f"{name} is {one!r}, which is a surrogate"
-            # `ref` carries prose alongside ids in some clauses, so it is only
-            # required to *contain* one the artifact holds; the `*_id` fields
-            # must be one exactly.
             if name == "ref":
                 continue
             assert one in known, (
@@ -3525,35 +2687,6 @@ def test_no_answer_cites_a_surrogate_key(attested) -> None:
     assert cited, "no answer cited an identifier, so nothing above was checked"
 
 
-# ==========================================================================
-# THE STANDARD QUESTIONS, PUT TO A MOBILE ARTIFACT (issue #178, §7 Tier 4)
-#
-# Everything above asks a bolted arm. `mobile_transit` is the first fixture in
-# this repository whose base drives, and the acceptance criterion of that tier
-# is that an artifact built from one can be *read back and queried* — which is
-# a claim about this module, not about the builder.
-#
-# The claim the fixture itself exists for is the one docs/sufficiency.md §5.6
-# makes: *can the robot reach this configuration* is Layer A and unchanged by a
-# drive, and *can the robot reach this room coordinate* is Layer B and has two
-# different answers in one run. `reachable_entities` is exactly that question,
-# and asked over the first second and over the last it must give exactly those
-# two answers.
-#
-# The second test here is the one that could rot quietly. Every distance in a
-# mobile artifact is measured from where the base was, and a builder that
-# placed the envelope but left the *body* at the origin would produce a file
-# that parses, answers every question, and is wrong about all of them. So the
-# separation answers are checked against a recomputation from the raw stream
-# that places the body at each frame's pose — and against one that does not,
-# which must disagree.
-# ==========================================================================
-
-#: `mobile_transit` at the builder's own horizon rather than `_FAST`'s 0.05.
-#: The room-frame claim is about the arm's *forward reachable set*, and at a
-#: 50 ms horizon that set is barely larger than the arm — the human is never in
-#: it, and `reachable_entities` would answer the empty set at both ends of the
-#: run for a reason that is about the parameter and not about the drive.
 _MOBILE_FAST = {
     "horizon": 0.2,
     "n_samples": 4,
@@ -3562,10 +2695,6 @@ _MOBILE_FAST = {
     "occurrence_resolution_s": graph.OCCURRENCE_TIME_RESOLUTION_S,
 }
 
-#: The scene questions every artifact must be able to answer. The record-layer
-#: queries (`declared_bound`, `violations`, `verdicts`) are deliberately not
-#: here: this build is handed no record stream, so their could-not-evaluate is
-#: the honest answer and asserting `ANSWERED` for them would be asserting a bug.
 MOBILE_SCENE_QUERIES = (
     "separation_timeline",
     "min_separation",
@@ -3579,13 +2708,7 @@ MOBILE_SCENE_QUERIES = (
 
 @pytest.fixture(scope="module")
 def mobile_built(tmp_path_factory) -> tuple[Path, Path]:
-    """One real build of `mobile_transit`: `(csv, sqlite)`.
-
-    Not through `bench.run_scenario`, which is the benchmark harness and would
-    price a run this repository does not price (docs/mobile-base.md §7:
-    **Claim 1 stays a fixed-arm claim**). The producer and the builder are the
-    same two calls that harness makes; what is skipped is the measurement.
-    """
+    """One real build of `mobile_transit`: `(csv, sqlite)`."""
     from reg.sim import simulate
 
     work = tmp_path_factory.mktemp("mobile-query")
@@ -3612,14 +2735,7 @@ def mobile_built(tmp_path_factory) -> tuple[Path, Path]:
 def test_every_scene_question_is_answered_by_a_mobile_artifact(
     mobile_built, name: str
 ) -> None:
-    """The acceptance criterion: the standard questions, against a run that drove.
-
-    `ANSWERED` and not merely "did not raise". A could-not-evaluate here would
-    be the honest report of a file that cannot answer, and that is exactly the
-    outcome this tier has to rule out — an artifact of a mobile run that parses
-    and answers nothing is the failure docs/mobile-base.md §7 says
-    `GEOMETRY_RETENTION`'s posed clause exists to prevent.
-    """
+    """The acceptance criterion: the standard questions, against a run that drove."""
     arguments = {
         "separation_timeline": (graph.HUMAN_ENTITY_ID,),
         "min_separation": (graph.HUMAN_ENTITY_ID,),
@@ -3635,19 +2751,7 @@ def test_every_scene_question_is_answered_by_a_mobile_artifact(
 
 
 def test_the_room_frame_answer_changes_because_the_base_drove(mobile_built) -> None:
-    """**The claim `mobile_transit` exists for, asked of the artifact**
-    (docs/sufficiency.md §5.6).
-
-    One person, standing still for the whole run. Over the first second the
-    reachable set names nobody; over the last it names them. The arm is not the
-    difference — it is folded for the transit and presented on arrival, and both
-    configurations are ones the robot could adopt anywhere — the difference is a
-    room-frame pose the robot did not measure.
-
-    Both halves are asserted, and the first is the one that makes the second
-    mean anything: a query that named the human over every window would satisfy
-    the second on its own.
-    """
+    """**The claim `mobile_transit` exists for, asked of the artifact**"""
     artifact = mobile_built[1]
     early = _ask(artifact, query.reachable_entities, 0.0, 1.0)
     late = _ask(artifact, query.reachable_entities, 4.0, 5.0)
@@ -3676,26 +2780,7 @@ def test_the_room_frame_answer_changes_because_the_base_drove(mobile_built) -> N
 def _separation_from_csv(
     csv_path: Path, limits, human_radius: float, *, posed: bool
 ) -> list[tuple[float, float]]:
-    """The body-to-human distance per frame, recomputed from the raw stream.
-
-    `posed=True` places the body at each frame's own base pose, which is what a
-    room-frame separation *is* for a robot that drove; `posed=False` leaves it
-    at the origin, which is what the same code says for a bolted arm. The second
-    is here to be the negative: it is the timeline a builder that forgot the
-    pose would produce, and the check below is only a check if it can tell the
-    two apart.
-
-    Deliberately not `bench.ground_truth_from_csv` — that function places every
-    body at `ORIGIN_FRAME`, which is correct for the eleven and is the *wrong*
-    of these two answers here.
-
-    **The whole timeline rather than its minimum**, and that is not a
-    generalization for its own sake: over this fixture the two minima happen to
-    fall within a centimetre of each other — the arm at full stretch from the
-    origin very nearly reaches a person the driven robot reaches comfortably —
-    so a check on the minimum alone would be one coincidence away from passing
-    for a builder that had dropped the pose entirely.
-    """
+    """The body-to-human distance per frame, recomputed from the raw stream."""
     import numpy as np
     from shapely.geometry import Point
     from shapely.ops import unary_union
@@ -3719,16 +2804,7 @@ def _separation_from_csv(
 def test_the_separation_a_mobile_artifact_reports_is_measured_from_where_it_drove(
     mobile_built,
 ) -> None:
-    """**The half that would rot quietly**, and its negative in one test.
-
-    The separation timeline in a mobile artifact must agree, frame for frame,
-    with a recomputation that places the robot's body at the pose each frame
-    recorded — and must *disagree* with the same recomputation at the origin.
-    Without the second half this is a check that cannot fail in the direction
-    that matters: an artifact whose separations were all measured for a robot at
-    (0, 0) would still answer every question in this module, and every answer
-    would be about a robot that was somewhere else.
-    """
+    """**The half that would rot quietly**, and its negative in one test."""
     csv, artifact = mobile_built
     scn = scenario("mobile_transit")
     answer = _ask(artifact, query.separation_timeline, graph.HUMAN_ENTITY_ID)
@@ -3765,59 +2841,6 @@ def test_the_separation_a_mobile_artifact_reports_is_measured_from_where_it_drov
     )
 
 
-# --------------------------------------------------------------------------
-# THE COLD READ (issue #231, docs/self-describing.md §2 and §8 tier 3).
-#
-# `cold_read` reports what an artifact says about itself with no document open.
-# The tests below do three things and nothing else is support:
-#
-# 1. **They pin what it must say today**, per claim and per shipped fixture. A
-#    gap closing elsewhere makes one of these expectations wrong, and it has to
-#    be changed on purpose rather than drift.
-# 2. **They feed it the conditions it reports on.** An environment stripped out,
-#    an environment blanked, a schema older than the states were derived
-#    against, a `layer` column left intact, an artifact with no chain in it at
-#    all, and a record whose MAC has been blanked. Most of those must come back
-#    something other than CHECKABLE, and the intact ones must come back in the
-#    state their evidence actually supports rather than CHECKABLE — a report
-#    whose only exercised path is the healthy one has not been shown able to
-#    say no.
-# 3. **They hold it to `reg.graph` and to `reg.chain`.** `reg.query` cannot
-#    import either, so the recompute keys and the record chains are copies, and
-#    a copy that nothing compares is a second definition waiting to drift.
-#    Three tests compare them: one on the key list, one on the behaviour in both
-#    directions, and one on the chains `reg.chain` walks.
-#
-# THE FIFTH STATE (issue #242). `chain-intact` arrived with a state of its own,
-# and the test that used to refuse a fifth now refuses a **sixth**. That was the
-# deliberate act the refusal exists to force: none of the four fitted a claim
-# that is checkable by a key-holder and by nobody else, and flattening it into a
-# neighbour would have reported the design as a defect or the defect as a
-# design.
-# --------------------------------------------------------------------------
-
-#: What the cold read must say today, per claim, on an artifact built from
-#: `main` — the table in issue #231. Pinned here so that closing a gap **fails
-#: this file** and has to be updated deliberately.
-#:
-#: **`layer-tag-basis` moved to CHECKABLE at schema 13** (issue #252), and it is
-#: the first of the four rows to move since the report shipped. It moved because
-#: `edge_layer_basis` puts the basis in the file and `reg.store.open_edge`
-#: refuses a tag that disagrees with it, so a reader recomputes the tag from the
-#: rows rather than trusting it. Editing this line was the deliberate act the
-#: pin exists to force.
-#:
-#: **`reached-point` moved to CHECKABLE with issue #258**, and it is the second
-#: — the last of the four to leave READABLE-NOT-CHECKABLE, so no row in this
-#: table is in that state any more. #257 put the outer boundary in the file and
-#: made the region readable; #258 added `reg.query.reached_point`, which tests a
-#: point against it, and the cold read now runs that query in both directions
-#: rather than reporting a state about a check nobody invoked. The gap that
-#: remains is **coverage** and not checkability: 12 frames of 3,000 on the
-#: published run, capped by `ENVELOPE_RETENTION` rather than by this row, and
-#: the answer states its own coverage so that a refusal elsewhere cannot be read
-#: as a *no*. This line was edited by the change that closed it, which is the
-#: sequence the pin exists to force.
 COLD_READ_TODAY = {
     query.CLAIM_ENVIRONMENT: query.CHECKABLE,
     query.CLAIM_RECOMPUTE: query.CHECKABLE,
@@ -3826,35 +2849,15 @@ COLD_READ_TODAY = {
     query.CLAIM_CHAIN_INTACT: query.ABSENT,
     query.CLAIM_ACKNOWLEDGMENT: query.ABSENT,
     query.CLAIM_DISCLOSURES: query.CHECKABLE,
-    # No fixture build anchors: the TSA adapter is opt-in per build, and the
-    # fixtures are built without one — so every shipped fixture is ABSENT on
-    # the anchor row, and says so rather than leaving the question unasked.
     query.CLAIM_ANCHOR: query.ABSENT,
 }
 
-#: The same four rows, on a build that **was** handed a record stream — plus
-#: Claim 4's two, which are the whole point of issue #242. `chain-intact` is the
-#: fifth state: the records are there, every one of them carries its link and
-#: its MAC, and what a reader needs beyond the file is a key. `passivation-
-#: acknowledged` is CHECKABLE from the file alone, and it is the first row in
-#: this report to become checkable by *evidence being added* (issue #247) rather
-#: than by provenance being recorded.
-#:
-#: Two tables and not one, because the first four states are a property of the
-#: schema and these two are a property of **what this build was handed**. A
-#: single table would have had to pick one, and the pick would have hidden the
-#: other fixture's row.
 COLD_READ_ATTESTED = {
     **COLD_READ_TODAY,
     query.CLAIM_CHAIN_INTACT: query.CHECKABLE_WITH_A_KEY,
     query.CLAIM_ACKNOWLEDGMENT: query.CHECKABLE,
 }
 
-#: The same, for a view with no edge layer and no envelopes. `materialize_level`
-#: at the occurrence resolution keeps the environment and drops the rows the
-#: other two claims are about, so those two are **ABSENT** — the file makes no
-#: claim rather than making one it cannot support. Listed because a report that
-#: could only produce one shape of answer would not be reporting anything.
 COLD_READ_OCCURRENCE_VIEW = {
     query.CLAIM_ENVIRONMENT: query.CHECKABLE,
     query.CLAIM_RECOMPUTE: query.CHECKABLE,
@@ -3862,19 +2865,10 @@ COLD_READ_OCCURRENCE_VIEW = {
     query.CLAIM_REACHED_POINT: query.ABSENT,
     query.CLAIM_CHAIN_INTACT: query.ABSENT,
     query.CLAIM_ACKNOWLEDGMENT: query.ABSENT,
-    # The view is a copy with rows deleted, so `meta` survives it whole and
-    # the seventh row reads the same three keys the build wrote. It is the one
-    # row here that is a property of neither the schema nor the scene layer.
     query.CLAIM_DISCLOSURES: query.CHECKABLE,
-    # The copy keeps anchor_receipts too — but the source build anchored
-    # nothing, so the row is ABSENT here for the same reason as above.
     query.CLAIM_ANCHOR: query.ABSENT,
 }
 
-#: Names of the cold read's implementation, for the structural check that it
-#: opens nothing. `cold_read`'s promise is *no document*, and the cheapest thing
-#: that can fail is the source: a function that never names a filesystem call
-#: cannot make one.
 COLD_READ_FUNCTIONS = (
     "cold_read",
     "render_cold_read",
@@ -3888,11 +2882,6 @@ COLD_READ_FUNCTIONS = (
     "_chain_intact_claim",
     "_acknowledgment_claim",
     "_disclosures_claim",
-    # Reached by `_reached_point_claim`, which answers by *running* the query in
-    # both directions (issue #258) rather than asserting a state about a check
-    # nobody invoked — the same rule `_acknowledgment_claim` follows, and here
-    # too the promise is about what the cold read reaches rather than which
-    # functions it is spelled in.
     "reached_point",
     "pointwise_coverage",
     "_has_outer_boundary_column",
@@ -3902,11 +2891,6 @@ COLD_READ_FUNCTIONS = (
     "_no_layer",
     "_refuse",
     "_finite",
-    # Reached by `_acknowledgment_claim`, which answers by running the query
-    # rather than re-deriving the passivation walk (issue #242). Listed because
-    # the promise is about what the cold read *reaches*, not about which
-    # functions it is spelled in — a callee that opened a second file would
-    # break the promise just as thoroughly.
     "acknowledgments",
     "attestation_state",
     "_no_record_layer",
@@ -3917,9 +2901,6 @@ COLD_READ_FUNCTIONS = (
     "_acknowledged",
 )
 
-#: Names that would mean the cold read read something other than the artifact it
-#: was handed. `Path` is here with the others: the artifact arrives as an open
-#: connection, so a path constructed inside these functions is a second file.
 FILESYSTEM_NAMES = ("open", "read_text", "read_bytes", "Path", "glob", "listdir")
 
 
@@ -3933,13 +2914,7 @@ def _cold_read(path: Path) -> query.ColdRead:
 
 
 def _raw_cold_read(path: Path) -> query.ColdRead:
-    """Cold-read a file `store.connect` would refuse.
-
-    `store.connect` rejects any `schema_version` this build does not understand,
-    so the older-schema arm is unreachable through it. An assessor holding an
-    archived artifact meets that arm through whatever sqlite3 they have, which
-    is what this is.
-    """
+    """Cold-read a file `store.connect` would refuse."""
     import sqlite3 as _sqlite3
 
     conn = _sqlite3.connect(path)
@@ -3951,12 +2926,7 @@ def _raw_cold_read(path: Path) -> query.ColdRead:
 
 
 def _named_calls(source: str, function_names: tuple[str, ...]) -> set[str]:
-    """Every name called or attribute reached inside the named functions.
-
-    Factored out so the check below can be fed the condition it guards against.
-    A checker only ever run against a clean file has not been shown able to say
-    no at all.
-    """
+    """Every name called or attribute reached inside the named functions."""
     tree = ast.parse(source)
     wanted = {
         node.name: node
@@ -3973,11 +2943,6 @@ def _named_calls(source: str, function_names: tuple[str, ...]) -> set[str]:
     return found
 
 
-# --------------------------------------------------------------------------
-# What it must say today. One row per claim, per shipped fixture.
-# --------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize(
     "fixture, index, expected",
     [
@@ -3991,30 +2956,7 @@ def _named_calls(source: str, function_names: tuple[str, ...]) -> set[str]:
 def test_the_cold_read_says_the_same_things_about_every_shipped_fixture(
     request, fixture: str, index: int | None, expected: dict[str, str]
 ) -> None:
-    """THE PINNED TABLE. Every row, per artifact this file builds.
-
-    Every fixture here is a different run — one fixed-arm scenario with no
-    records, two with both record chains, one whose base drives, and one view at
-    the occurrence resolution. **The first four states do not depend on the
-    run**, and that is the finding: what a file supports there is a property of
-    the schema, so an assessor meets the same rows whatever they were handed —
-    including on the run whose base drove and whose every base rate came out of
-    a perceiver.
-
-    Claim 4's two rows are the exception and it is not a weakening (issue #242):
-    whether a file holds a signed record is a property of *the build*, not of
-    the schema, so `built` reports ABSENT and `attested` reports the fifth
-    state. A single expectation covering both would have had to call one of them
-    wrong.
-
-    **Closing a gap breaks this test**, which is the point of pinning it. Issue
-    #252 put the basis in the file and `layer-tag-basis` moved to CHECKABLE;
-    this expectation was edited by the change that closed it, which is the
-    sequence the pin exists to force. `reached-point` was #228's and moved the
-    same way at schema 14 — #257 retained the boundary, #258 added the query
-    that tests a point against it — so no row in this table is
-    READABLE-NOT-CHECKABLE on any fixture this file builds.
-    """
+    """THE PINNED TABLE. Every row, per artifact this file builds."""
     value = request.getfixturevalue(fixture)
     artifact = value if index is None else value[index]
     report = _cold_read(artifact)
@@ -4035,15 +2977,7 @@ def test_the_cold_read_says_the_same_things_about_every_shipped_fixture(
 
 
 def test_the_last_four_states_are_not_a_pass(attested: tuple[Path, Path]) -> None:
-    """Only `CHECKABLE` is a pass, and the other four are not degrees of it.
-
-    The states are strings and `checkable` is the only predicate over them, so
-    this is the test that keeps the vocabulary from collapsing into a boolean
-    somewhere downstream. Run on `attested` since issue #242, because that is
-    the fixture whose report carries the fifth state — the one a reader is most
-    likely to mistake for a pass, being the one that says *checkable* in its own
-    name.
-    """
+    """Only `CHECKABLE` is a pass, and the other four are not degrees of it."""
     report = _cold_read(attested[0])
     assert set(query.COLD_READ_STATES) == {
         query.CHECKABLE,
@@ -4074,15 +3008,7 @@ def test_the_last_four_states_are_not_a_pass(attested: tuple[Path, Path]) -> Non
 
 
 def test_the_cold_read_is_pinned_to_this_build_s_schema() -> None:
-    """The deliberate-update gate, and the whole reason the pin is a constant.
-
-    Every state above is a property of a particular set of columns and `meta`
-    keys. #227 put a basis table in the file and #228 will put a boundary in it;
-    either one bumps `store.SCHEMA_VERSION`, and this fails the moment it moves
-    — before an assessor is handed a report still calling a closed gap
-    *readable, not checkable*. It is what made issue #252 re-derive all four
-    states against schema 13 rather than only the one it was about.
-    """
+    """The deliberate-update gate, and the whole reason the pin is a constant."""
     assert query.COLD_READ_SCHEMA_VERSION == store.SCHEMA_VERSION, (
         f"reg.query.COLD_READ_SCHEMA_VERSION is "
         f"{query.COLD_READ_SCHEMA_VERSION} and the schema is now "
@@ -4094,12 +3020,7 @@ def test_the_cold_read_is_pinned_to_this_build_s_schema() -> None:
 
 
 def test_the_cold_read_opens_nothing() -> None:
-    """*No document*, enforced against the source rather than promised.
-
-    `cold_read`'s claim is that it reads the artifact it was handed and nothing
-    else. Its argument is an open connection, so anything that opened a second
-    file would have to name one of `FILESYSTEM_NAMES` to do it.
-    """
+    """*No document*, enforced against the source rather than promised."""
     reached = _named_calls(Path(query.__file__).read_text(), COLD_READ_FUNCTIONS)
     offenders = sorted(reached & set(FILESYSTEM_NAMES))
     assert not offenders, (
@@ -4117,21 +3038,10 @@ def test_the_no_document_check_can_say_no() -> None:
     assert not _named_calls(clean, ("cold_read",)) & set(FILESYSTEM_NAMES)
 
 
-# --------------------------------------------------------------------------
-# The negatives. Each feeds the report the condition it reports on.
-# --------------------------------------------------------------------------
-
-
 def test_a_stripped_environment_is_absent_and_not_checkable(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """THE FIRST NEGATIVE (issue #231). No `env_*` keys — **ABSENT**.
-
-    Not CHECKABLE, obviously; and not COULD-NOT-EVALUATE either, which is the
-    part worth a test. The file states the schema those keys arrived in, so it
-    had somewhere to put them and did not — an absence somebody's build chose,
-    which is a different fact from an archive written before the keys existed.
-    """
+    """THE FIRST NEGATIVE (issue #231). No `env_*` keys — **ABSENT**."""
     stripped = _copy(
         artifact,
         tmp_path / "no-environment.sqlite",
@@ -4153,13 +3063,7 @@ def test_a_stripped_environment_is_absent_and_not_checkable(
 def test_a_blank_environment_key_is_absent_and_not_a_mismatch(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """An environment is six keys or it is none.
-
-    A file carrying `env_platform_machine=''` compares unequal to every
-    recomputing interpreter, so a report that took the block at face value would
-    say *built on another machine* about a file that said nothing. It is ABSENT,
-    the same as no block at all, and the detail names the key.
-    """
+    """An environment is six keys or it is none."""
     blanked = _copy(
         artifact,
         tmp_path / "blank-machine.sqlite",
@@ -4174,16 +3078,7 @@ def test_a_blank_environment_key_is_absent_and_not_a_mismatch(
 def test_a_schema_older_than_the_states_is_could_not_evaluate_and_not_absent(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """THE SECOND NEGATIVE (issue #231). `schema_version` 10 — **all four
-    COULD-NOT-EVALUATE**, and not one of them ABSENT.
-
-    An artifact written before issue #200 has no environment, and reporting that
-    as an absence would be a finding about a file that was written against a
-    schema with nowhere to put one. The other three rows go the same way for the
-    same reason and it is stated rather than assumed: every state this report
-    gives is about a particular set of columns, and against another set they are
-    states about columns this reader cannot place.
-    """
+    """THE SECOND NEGATIVE (issue #231). `schema_version` 10 — **all four"""
     older = _copy(
         artifact,
         tmp_path / "schema-10.sqlite",
@@ -4223,14 +3118,7 @@ def test_a_file_that_states_no_schema_at_all_is_could_not_evaluate(
 def test_a_newer_schema_is_could_not_evaluate_rather_than_a_stale_pass(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """The other direction, and the one that protects an assessor.
-
-    A newer schema is where a gap gets closed. A report that went on calling a
-    closed gap *readable, not checkable* would be the trusted-because-nobody-
-    rechecked sentence this whole track exists to remove, so a version this
-    reader was not derived against is a could-not-evaluate whichever side of 11
-    it falls on.
-    """
+    """The other direction, and the one that protects an assessor."""
     newer = _copy(
         artifact,
         tmp_path / "schema-99.sqlite",
@@ -4244,18 +3132,7 @@ def test_a_newer_schema_is_could_not_evaluate_rather_than_a_stale_pass(
 def test_an_intact_layer_column_is_checkable_against_its_basis(
     artifact: Path,
 ) -> None:
-    """THE THIRD ROW, after issue #252 closed the gap it used to report.
-
-    Nothing is broken in this file: every edge carries a well-formed `layer` tag
-    and every one of them carries the basis it was computed from. So the check
-    runs — the report recomputes each tag as the weakest of its own inputs and
-    compares — and the healthy case comes back CHECKABLE with the count it
-    checked and the inputs it checked over, which is what separates a pass from
-    an assertion (docs/limitations.md §12 gap 1).
-
-    The two negatives are next door: a basis removed from the file, and a tag
-    edited to disagree with the basis under it.
-    """
+    """THE THIRD ROW, after issue #252 closed the gap it used to report."""
     conn = store.connect(artifact)
     try:
         tags = {
@@ -4294,14 +3171,7 @@ def test_an_intact_layer_column_is_checkable_against_its_basis(
 def test_a_tag_with_no_basis_under_it_is_readable_not_checkable(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE NEGATIVE.** Delete the basis and the row must stop being a pass.
-
-    Without this, CHECKABLE above asserts a state the report has never been
-    shown able to leave — a `_layer_basis_claim` that returned CHECKABLE
-    unconditionally would pass every assertion in the test above. This feeds it
-    exactly the file the claim is about: tags intact, basis gone, which is what
-    every artifact this project built before schema 13 looks like.
-    """
+    """**THE NEGATIVE.** Delete the basis and the row must stop being a pass."""
     stripped = _copy(
         artifact,
         tmp_path / "no-basis.sqlite",
@@ -4316,19 +3186,7 @@ def test_a_tag_with_no_basis_under_it_is_readable_not_checkable(
 def test_a_tag_that_disagrees_with_its_basis_is_could_not_evaluate(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE SECOND NEGATIVE**, and the state is deliberately the third one.
-
-    A tag whose basis admits the other layer is not a missing basis and it is not
-    a pass: the file states two answers to *what was this tag computed from* and
-    settles neither. Reporting it as READABLE-NOT-CHECKABLE would say the file
-    carries nothing when it carries a contradiction, and reporting it as
-    CHECKABLE would hand an assessor a verified-looking row over a tag the file
-    itself disputes.
-
-    `reg.store.open_edge` cannot produce this file, which is why the fixture is
-    made with `UPDATE`: the writer refuses such an edge. What is being tested is
-    that the *reader* says no when handed one anyway.
-    """
+    """**THE SECOND NEGATIVE**, and the state is deliberately the third one."""
     broken = _copy(
         artifact,
         tmp_path / "disagreeing.sqlite",
@@ -4343,16 +3201,7 @@ def test_a_tag_that_disagrees_with_its_basis_is_could_not_evaluate(
 def test_the_retained_boundary_makes_the_point_question_checkable(
     artifact: Path,
 ) -> None:
-    """THE FOURTH ROW, and it moved with issue #258.
-
-    The boundary arrived at schema 14 (#257) and made the region *readable*;
-    this row is CHECKABLE because `reg.query.reached_point` tests a point
-    against it and the report **runs** that query rather than asserting a state
-    about it. Held to the file and to the query rather than to the prose: the
-    counts come out of the envelope table, and the detail has to quote both the
-    radial count and the smaller pointwise one — a row that reported the two as
-    one number would have hidden the coverage the answer exists to state.
-    """
+    """THE FOURTH ROW, and it moved with issue #258."""
     conn = store.connect(artifact)
     try:
         columns = {
@@ -4381,19 +3230,7 @@ def test_the_retained_boundary_makes_the_point_question_checkable(
 def test_a_file_that_kept_no_boundary_is_readable_and_not_checkable(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE NEGATIVE.** Take the boundaries out and the row must stop passing.
-
-    Without this, CHECKABLE above asserts a state the report has never been
-    shown able to leave, and a `_reached_point_claim` that returned CHECKABLE on
-    sight of an `outer_wkb` column would pass it. This feeds it the file the
-    claim is about: the radii intact, every region gone, which is what every
-    artifact this project built before schema 14 looks like.
-
-    The inner polygon goes with the outer one, and not to be tidy — the schema's
-    own CHECK ties them together (issue #257), so a copy that dropped only the
-    boundary is a file `store.connect` would refuse to write and no assessor
-    would ever meet.
-    """
+    """**THE NEGATIVE.** Take the boundaries out and the row must stop passing."""
     stripped = _copy(
         artifact,
         tmp_path / "no-boundary.sqlite",
@@ -4408,28 +3245,7 @@ def test_a_file_that_kept_no_boundary_is_readable_and_not_checkable(
 def test_a_boundary_whose_containment_cannot_fail_is_could_not_evaluate(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """**THE SECOND NEGATIVE**, and the state is deliberately the fourth one.
-
-    A row that answers *not excluded* to a point inside the region **and** to
-    one outside its bounding box has a containment test that has not been seen
-    to say both things. That is not a missing boundary and it is not a pass:
-    reporting it READABLE-NOT-CHECKABLE would say the file carries no region
-    when it carries one, and reporting it CHECKABLE would credit the file with a
-    check nothing has shown can fail.
-
-    The condition is fed in by replacing one retained boundary with a region of
-    **no extent** — the two probe points are derived from the region's own
-    bounds, so a degenerate one collapses them onto each other and the check
-    stops being able to disagree with itself. `reg.graph` cannot produce this
-    file and the schema's `outer_area > 0` says why an outer bound of no extent
-    is always a failed computation; what is being tested is that the *reader*
-    says no when handed one anyway.
-
-    It says no one step earlier than that argument: a region of no extent
-    contradicts its row's `outer_area`, so `reached_point` refuses before any
-    containment runs, and the row carries that refusal. The same-verdict arm
-    is reached by the test after this one.
-    """
+    """**THE SECOND NEGATIVE**, and the state is deliberately the fourth one."""
     import shapely
 
     conn = store.connect(artifact)
@@ -4463,14 +3279,7 @@ def test_a_boundary_whose_containment_cannot_fail_is_could_not_evaluate(
 def test_a_containment_that_says_one_thing_twice_is_could_not_evaluate(
     artifact: Path, monkeypatch
 ) -> None:
-    """The same-verdict arm, which no schema-valid file can now reach.
-
-    The agreement check refuses a region of no extent before containment runs,
-    so the only way left to feed this arm its condition is a `reached_point`
-    that answers *not excluded* to everything. The arm stays because the
-    cold read must not credit a check it has not seen fail, whatever made it
-    unable to.
-    """
+    """The same-verdict arm, which no schema-valid file can now reach."""
     import dataclasses
 
     real = query.reached_point
@@ -4492,14 +3301,7 @@ def test_a_containment_that_says_one_thing_twice_is_could_not_evaluate(
 def test_a_schema_before_the_boundary_is_could_not_evaluate_not_absent(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """THE THIRD NEGATIVE, and it is issue #257's own distinction one level up.
-
-    An artifact written against schema 13 retained no boundary because there was
-    nowhere to put one. Reporting that as ABSENT would be a finding about a
-    build that chose to retain nothing, which nobody chose here — so it goes the
-    way every pre-schema file goes in this report, and the arm is reached
-    through raw `sqlite3` because `store.connect` refuses the file.
-    """
+    """THE THIRD NEGATIVE, and it is issue #257's own distinction one level up."""
     older = _copy(
         artifact,
         tmp_path / "schema-13.sqlite",
@@ -4517,17 +3319,7 @@ def test_a_schema_before_the_boundary_is_could_not_evaluate_not_absent(
 def test_a_chain_in_the_file_is_checkable_with_a_key_the_file_does_not_contain(
     attested: tuple[Path, Path],
 ) -> None:
-    """THE FIFTH ROW, and the fifth state (issue #242).
-
-    Nothing is wrong with this file: both record chains are in it and every
-    record carries the `prev_hash` that links it to its predecessor and the
-    `mac` its party signed it with. So the claim is checkable — by whoever holds
-    the key — and the report has to say both halves of that: what a reader would
-    need, and what `verify_chain` would then tell them.
-
-    Asserted against the file rather than against the prose: the record counts
-    come out of the tables, and the detail has to quote them.
-    """
+    """THE FIFTH ROW, and the fifth state (issue #242)."""
     artifact, _ = attested
     conn = store.connect(artifact)
     try:
@@ -4565,24 +3357,11 @@ def test_a_chain_in_the_file_is_checkable_with_a_key_the_file_does_not_contain(
 def test_the_cold_read_does_not_verify_the_chain(
     attested: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """THE NEGATIVE that keeps the row a *report* rather than a second walk.
-
-    A file whose MACs have been rewritten to a value no key produces is one
-    `verify_chain` says BROKEN of. The cold read must report the **same state**
-    it reports on the intact file, because it is not checking: it says the
-    record is there and the check is gated on a key, and running the check is
-    `verify_chain`'s job. A report that changed its answer here would be a
-    second implementation of that walk, free to disagree with the one under
-    test — and it would be doing it without a key, which is the part that could
-    not be right.
-    """
+    """THE NEGATIVE that keeps the row a *report* rather than a second walk."""
     artifact, keyring_path = attested
     tampered = _copy(
         artifact,
         tmp_path / "rewritten-macs.sqlite",
-        # One hex digit of every verdict MAC, flipped. The *shape* has to
-        # survive: a MAC of the wrong length is a could-not-evaluate for every
-        # reader, and this test needs the walk to say BROKEN.
         "UPDATE verdict SET mac = substr(mac, 1, length(mac) - 1) || "
         "CASE WHEN substr(mac, length(mac), 1) = 'a' THEN 'b' ELSE 'a' END",
     )
@@ -4605,13 +3384,7 @@ def test_the_cold_read_does_not_verify_the_chain(
 def test_an_artifact_with_no_chain_is_absent_and_not_the_fifth_state(
     artifact: Path,
 ) -> None:
-    """THE FIRST NEGATIVE for the row above (issue #242). No records — ABSENT.
-
-    Not the fifth state, which is the whole point of the test: a file with
-    nothing signed in it has not failed to support a check, and reporting
-    *checkable with a key* over an empty chain would tell an assessor to go and
-    find a keyring for a record that is not there.
-    """
+    """THE FIRST NEGATIVE for the row above (issue #242). No records — ABSENT."""
     conn = store.connect(artifact)
     try:
         tables = {
@@ -4643,14 +3416,7 @@ def test_an_artifact_with_no_chain_is_absent_and_not_the_fifth_state(
 def test_the_fifth_state_does_not_depend_on_the_reader_holding_a_key(
     attested: tuple[Path, Path], tmp_path: Path, monkeypatch
 ) -> None:
-    """THE SECOND NEGATIVE. The state is about the file, not about the caller.
-
-    `cold_read` takes a connection and nothing else, so there is no keyring to
-    hand it — and that is the property being asserted. A state that moved when a
-    keyring happened to be lying next to the artifact would be reporting the
-    reader's desk rather than the file, and two assessors would get two answers
-    about one artifact.
-    """
+    """THE SECOND NEGATIVE. The state is about the file, not about the caller."""
     artifact, keyring_path = attested
     with_key = _cold_read(artifact).state(query.CLAIM_CHAIN_INTACT)
 
@@ -4667,15 +3433,7 @@ def test_the_fifth_state_does_not_depend_on_the_reader_holding_a_key(
 def test_a_record_with_a_blank_mac_is_readable_and_not_checkable_at_all(
     attested: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """THE THIRD NEGATIVE, and the one that separates the two middle states.
-
-    A record whose `mac` is blank is unverifiable by *anyone* — the key-holder
-    included — so it is not the fifth state with a key missing. It is the file
-    holding a record and not the signature the record would be checked against,
-    which is exactly READABLE-NOT-CHECKABLE. Without this, the fifth state would
-    be a state the report has never been shown able to leave for the right
-    reason.
-    """
+    """THE THIRD NEGATIVE, and the one that separates the two middle states."""
     artifact, _ = attested
     blanked = _copy(
         artifact,
@@ -4691,16 +3449,7 @@ def test_a_record_with_a_blank_mac_is_readable_and_not_checkable_at_all(
 def test_the_acknowledgment_row_is_checkable_from_the_file_alone(
     attested: tuple[Path, Path],
 ) -> None:
-    """THE SIXTH ROW. Claim 4's other question, and it needs no key (issue #247).
-
-    `reg.query.acknowledgments(conn)` takes only a connection, so this half of
-    Claim 4 really is answerable from the file — the first row in this report to
-    become CHECKABLE because *evidence was added* rather than because provenance
-    was recorded.
-
-    Held to the query rather than re-derived: the row's state is whatever
-    `acknowledgments` answers, so the two cannot disagree about one file.
-    """
+    """THE SIXTH ROW. Claim 4's other question, and it needs no key (issue #247)."""
     artifact, _ = attested
     answer = _ask(artifact, query.acknowledgments)
     assert answer.verdict == ANSWERED, (
@@ -4716,20 +3465,11 @@ def test_the_acknowledgment_row_is_checkable_from_the_file_alone(
 def test_an_unacknowledged_passivation_is_could_not_evaluate_and_never_absent(
     attested: tuple[Path, Path], tmp_path: Path
 ) -> None:
-    """THE NEGATIVE for the row above, and it is issue #247's whole distinction.
-
-    Delete the acknowledgment and leave the passivation: the artifact then holds
-    a stop nobody in it cleared. That is **not** "nobody acknowledged it" — the
-    record holds what enforcement was told — so it is a could-not-evaluate, and
-    a report that said ABSENT would have flattened the distinction the
-    acknowledgment exists to draw.
-    """
+    """THE NEGATIVE for the row above, and it is issue #247's whole distinction."""
     artifact, _ = attested
     passivated = _copy(
         artifact,
         tmp_path / "unacknowledged.sqlite",
-        # A passivating verdict with no acknowledgment of it: rewrite one
-        # PERMIT to a VETO, which the walk reads as a stop that never ended.
         "UPDATE verdict SET outcome = 'VETO', fault = 'stale_declaration' "
         "WHERE seq = (SELECT max(seq) FROM verdict)",
     )
@@ -4744,39 +3484,12 @@ def test_an_unacknowledged_passivation_is_could_not_evaluate_and_never_absent(
 def test_the_acknowledgment_row_is_absent_where_no_record_stream_was_given(
     artifact: Path,
 ) -> None:
-    """And ABSENT here is right, unlike above: this build was handed no record
-    stream at all, so it holds no verdict that could have stopped the robot. The
-    file makes no claim rather than making one it cannot support."""
+    """And ABSENT here is right, unlike above: this build was handed no record"""
     row = _cold_read(artifact)[query.CLAIM_ACKNOWLEDGMENT]
     assert row.state == query.ABSENT
     assert query.META_ATTESTATION_RECORDS in row.detail
 
 
-# --------------------------------------------------------------------------
-# The seventh row: what the artifact states about §8's obligations (issue #262).
-#
-# Issue #125 made `graph.build` write three `meta` keys and refuse the build
-# without them. Nothing read them back, so two artifacts — one built before the
-# keys existed, one built by something that skipped them — cold-read
-# identically. The tests below are the four conditions that row reports on and
-# the two things it must never let collapse into each other: silence and a
-# stated negative.
-#
-# It is a **claim and not a state**. `test_a_sixth_state_is_refused` is
-# untouched on purpose: adding a state here would have routed around the
-# deliberate act that refusal exists to force.
-# --------------------------------------------------------------------------
-
-#: Words that would turn the row from a reading of three values into a verdict
-#: on the deployment. Scanned over the row's own detail, in both directions:
-#: a finding *of* compliance is the inversion issue #125 closed at the writing
-#: end, and a finding of non-compliance is this project adjudicating something
-#: `docs/limitations.md` §8 says it has no standing to adjudicate. Either one
-#: makes the report say more than it read.
-#:
-#: `discharging` is deliberately not matched and `discharged` is: the row has
-#: to be able to say *recording is not discharging*, which is the sentence #125
-#: required and the one that keeps the rest honest.
 ADJUDICATION_TERMS = re.compile(
     r"(compliant|compliance|complies|unlawful|\bin breach\b|breach of|"
     r"violat(?:es|ion)|\bdischarged\b|\bsatisfied\b|\bexempt\b)",
@@ -4785,12 +3498,7 @@ ADJUDICATION_TERMS = re.compile(
 
 
 def _adjudicates(text: str) -> list[str]:
-    """Every term in `text` that reads as a verdict on the deployment.
-
-    Empty is the pass. Factored out so the check can be fed the condition it
-    guards against — a scan only ever run over the shipped text has not been
-    shown able to say no.
-    """
+    """Every term in `text` that reads as a verdict on the deployment."""
     return [match.group(0) for match in ADJUDICATION_TERMS.finditer(text)]
 
 
@@ -4806,14 +3514,7 @@ def test_the_adjudication_scan_can_say_no() -> None:
 def test_the_cold_read_quotes_the_three_disclosures_verbatim(
     artifact: Path,
 ) -> None:
-    """CHECKABLE, and the values are the file's own text rather than a summary.
-
-    An assessor reads what was stated. A paraphrase would be this reader
-    interpreting a statement the deployer made, which is exactly what
-    `reg.identity` refuses to do at the writing end — so the values are taken
-    from `meta` here and required to appear in the detail as they are, which is
-    an invariant rather than a golden string.
-    """
+    """CHECKABLE, and the values are the file's own text rather than a summary."""
     conn = store.connect(artifact)
     try:
         meta = store.all_meta(conn)
@@ -4831,13 +3532,7 @@ def test_the_cold_read_quotes_the_three_disclosures_verbatim(
 
 
 def test_the_row_keeps_the_retention_basis_as_a_gap(artifact: Path) -> None:
-    """The fourth fact §8 asks for is not a key, and the row says so.
-
-    Without that sentence a report listing three stated disclosures reads as
-    though §8 had closed. It has not: `docs/limitations.md` §8 keeps the
-    retention basis as an open gap, and the row that would otherwise imply
-    otherwise is the one that has to carry it.
-    """
+    """The fourth fact §8 asks for is not a key, and the row says so."""
     row = _cold_read(artifact)[query.CLAIM_DISCLOSURES]
     flat = row.detail.lower()
     assert "retention basis" in flat, (
@@ -4854,15 +3549,7 @@ def test_the_row_keeps_the_retention_basis_as_a_gap(artifact: Path) -> None:
 def test_an_artifact_stating_no_disclosure_is_absent_and_not_checkable(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE THIS ROW EXISTS FOR. No keys — **ABSENT**.
-
-    Not CHECKABLE, which is the assertion that matters: a report that read
-    silence as a pass would tell an assessor the file stated something it did
-    not. And **not a finding**: the detail says the file is silent, and silence
-    is neither a stated *no* nor compliance. A build predating issue #125 and a
-    build that skipped the keys leave the same absence, and this reader says so
-    rather than resolving it.
-    """
+    """THE NEGATIVE THIS ROW EXISTS FOR. No keys — **ABSENT**."""
     stripped = _copy(
         artifact,
         tmp_path / "no-disclosures.sqlite",
@@ -4885,16 +3572,7 @@ def test_an_artifact_stating_no_disclosure_is_absent_and_not_checkable(
 def test_silence_and_a_stated_negative_do_not_read_the_same(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """The distinction issue #125 built at the writing end, kept at the reading
-    end.
-
-    An artifact carrying the explicit negatives — `worker_notice = not-given`,
-    `dpia_reference = none` — has **made a statement**, and it reports
-    CHECKABLE with those words quoted back. An artifact carrying nothing
-    reports ABSENT. If the two details read the same, the key that separates
-    *no notice was given* from *nobody said* has stopped separating them one
-    layer up, and neither row is compliance.
-    """
+    """The distinction issue #125 built at the writing end, kept at the reading"""
     negatives = _copy(
         artifact,
         tmp_path / "stated-negatives.sqlite",
@@ -4933,13 +3611,7 @@ def test_silence_and_a_stated_negative_do_not_read_the_same(
 def test_a_partial_disclosure_block_is_could_not_evaluate(
     artifact: Path, tmp_path: Path, removed: tuple[str, ...]
 ) -> None:
-    """Some but not all — **COULD-NOT-EVALUATE**, naming what is missing.
-
-    Built the way an assessor would meet it: a `meta` row deleted from a good
-    artifact. It resolves to neither neighbour — not the silence of a file
-    carrying none of the block, because part of it is here, and not a statement
-    that can be read back, because part of it is not.
-    """
+    """Some but not all — **COULD-NOT-EVALUATE**, naming what is missing."""
     name = "-".join(removed)
     partial = _copy(
         artifact,
@@ -4958,16 +3630,7 @@ def test_a_partial_disclosure_block_is_could_not_evaluate(
 def test_a_disclosure_stated_as_empty_text_is_not_silence(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """A blank value is the third state and **not** ABSENT.
-
-    `reg.identity` refuses a blank at the writing end because it reads as
-    absent in every `meta` dump while having been supplied. Here the key is
-    present, so something wrote it: reporting that as *the file makes no
-    statement* would drop the one fact that is in the file, and quoting the
-    empty string back would present it as a statement. Neither, so the third
-    state — which is where this row parts company with `_environment_claim`,
-    and the reason is in its docstring.
-    """
+    """A blank value is the third state and **not** ABSENT."""
     blanked = _copy(
         artifact,
         tmp_path / "blank-disclosure.sqlite",
@@ -4988,15 +3651,7 @@ def test_a_disclosure_stated_as_empty_text_is_not_silence(
 
 
 def test_the_stated_negatives_are_the_ones_reg_identity_writes() -> None:
-    """The copy, checked. `reg.query` names its own `not-given` and `none`.
-
-    It cannot import `reg.identity` without contradicting its own header, so
-    the two values a deployer states a negative with are spelled a second time
-    — the same bargain `PERMITTED_OUTCOME` and the `meta` keys are held to. The
-    failure this prevents is quiet: a rename on the writing side would leave the
-    row pointing an assessor at a value no artifact can carry, in the one
-    sentence that separates silence from a stated *no*.
-    """
+    """The copy, checked. `reg.query` names its own `not-given` and `none`."""
     assert query.WORKER_NOTICE_NOT_GIVEN == identity.WorkerNoticeStatus.NOT_GIVEN.value
     assert query.DPIA_NONE == identity.DPIA_NONE
     assert query.COLD_READ_DISCLOSURE_KEYS == (
@@ -5006,19 +3661,6 @@ def test_the_stated_negatives_are_the_ones_reg_identity_writes() -> None:
     )
 
 
-# --------------------------------------------------------------------------
-# The writer's grammar, held at the reading end (issue #268).
-# --------------------------------------------------------------------------
-
-
-#: One table of candidate `meta` values, driven through both `reg.identity` and
-#: this module's copy of its grammar. **Behaviour, not constants**: copying the
-#: two enums and asserting them equal would pin the vocabularies and leave the
-#: date rule, the reason rule and the nothing-after-`not-given` rule free to
-#: drift apart in silence. Every valid form is here, and beside each the ways
-#: the same value is got wrong — an unknown status, a `given` with no date and
-#: with a date in the wrong spelling, a `not-applicable` with no reason, a
-#: `not-given` carrying a detail, an unknown kind, and a case variant.
 DISCLOSURE_GRAMMAR_TABLE: tuple[tuple[str, str], ...] = (
     (graph.META_WORKER_NOTICE, "given 2026/08/01"),
     (graph.META_WORKER_NOTICE, "not-given"),
@@ -5045,12 +3687,7 @@ DISCLOSURE_GRAMMAR_TABLE: tuple[tuple[str, str], ...] = (
 
 
 def _identity_accepts(key: str, value: str) -> bool:
-    """Would `reg.graph.build` have written `value` under `key`?
-
-    The writing side, asked the only way it can be asked: by handing it the
-    value. `IdentityError` is a `ValueError`, and `OperatorIdKind(...)` raises
-    the bare one, so one `except` covers both refusals.
-    """
+    """Would `reg.graph.build` have written `value` under `key`?"""
     try:
         if key == graph.META_WORKER_NOTICE:
             identity.WorkerNotice.parse(value)
@@ -5062,12 +3699,7 @@ def _identity_accepts(key: str, value: str) -> bool:
 
 
 def test_the_disclosure_grammar_table_exercises_both_answers() -> None:
-    """THE NEGATIVE FOR THE TABLE. It has to contain both kinds of value.
-
-    A table the writer accepted in full would make the comparison below pass
-    against a reader that never refuses anything, which is the failure a copy of
-    someone else's grammar has.
-    """
+    """THE NEGATIVE FOR THE TABLE. It has to contain both kinds of value."""
     verdicts = {_identity_accepts(key, value) for key, value in DISCLOSURE_GRAMMAR_TABLE}
     assert verdicts == {True, False}, (
         "the table no longer contains both a value reg.identity accepts and one "
@@ -5076,16 +3708,7 @@ def test_the_disclosure_grammar_table_exercises_both_answers() -> None:
 
 
 def test_the_disclosure_grammar_is_the_one_reg_identity_enforces() -> None:
-    """The copy, checked by behaviour (issue #268).
-
-    `reg.query` cannot import `reg.identity` without contradicting its own
-    header, so the grammar `reg.identity` holds `worker_notice` and
-    `operator_id_kind` to is spelled a second time here — the same bargain the
-    `meta` keys and the two stated negatives are held to, and the same failure
-    it prevents: a rule that moved on the writing side would leave this reader
-    crediting a value no artifact can carry, or refusing one every artifact
-    does.
-    """
+    """The copy, checked by behaviour (issue #268)."""
     for key, value in DISCLOSURE_GRAMMAR_TABLE:
         refusal = query._disclosure_grammar_refusal(key, value)
         assert (refusal is None) == _identity_accepts(key, value), (
@@ -5102,12 +3725,7 @@ def test_the_disclosure_grammar_is_the_one_reg_identity_enforces() -> None:
 
 
 def test_the_grammar_leaves_dpia_reference_alone() -> None:
-    """`dpia_reference` is free text and this reader gives it no vocabulary.
-
-    The direction that matters: a reader that invented one would refuse
-    artifacts `reg.graph.build` accepts, turning a check on the file into a
-    check on the deployer's prose.
-    """
+    """`dpia_reference` is free text and this reader gives it no vocabulary."""
     for value in ("anything at all", DPIA_NONE, "DPIA-2026-014", "see the ROPA"):
         assert query._disclosure_grammar_refusal(query.META_DPIA_REFERENCE, value) is None
 
@@ -5123,17 +3741,7 @@ def test_the_grammar_leaves_dpia_reference_alone() -> None:
 def test_a_disclosure_outside_the_writers_grammar_is_could_not_evaluate(
     artifact: Path, tmp_path: Path, key: str, value: str
 ) -> None:
-    """A value `reg.identity` would refuse — **COULD-NOT-EVALUATE**, not either
-    neighbour.
-
-    Built the way an assessor meets it: one `meta` value edited on an otherwise
-    good artifact. `'yes probably'` is the measured case; `'given yesterday'` is
-    the one that shows the check is on the whole grammar and not on the first
-    word, the status being known and the date beside it not being
-    `DATE_FORMAT`. Not CHECKABLE, which is the assertion that matters — that
-    state tells an assessor the block reads back as the deployer's statement —
-    and not ABSENT either, the key being present.
-    """
+    """A value `reg.identity` would refuse — **COULD-NOT-EVALUATE**, not either"""
     slug = f"{key}-{value.replace(' ', '-')}"
     edited = _copy(
         artifact,
@@ -5159,11 +3767,7 @@ def test_a_disclosure_outside_the_writers_grammar_is_could_not_evaluate(
 def test_a_missing_key_and_a_malformed_one_are_both_named(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """Two faults in one block, and the detail carries both.
-
-    A report naming one of them would send an assessor to fix half the file and
-    meet the same state again.
-    """
+    """Two faults in one block, and the detail carries both."""
     edited = _copy(
         artifact,
         tmp_path / "missing-and-malformed.sqlite",
@@ -5186,13 +3790,7 @@ def test_a_missing_key_and_a_malformed_one_are_both_named(
 def test_every_worker_notice_the_writer_accepts_still_reads_back(
     artifact: Path, tmp_path: Path, notice: str
 ) -> None:
-    """The existing state does not move. Well-formed is still CHECKABLE.
-
-    All three members, including the two that state a negative: the check added
-    for issue #268 refuses what `reg.identity` refuses and nothing else, and a
-    row that had started refusing a stated `not-given` would have re-opened the
-    silence-versus-negative confusion issue #125 closed.
-    """
+    """The existing state does not move. Well-formed is still CHECKABLE."""
     edited = _copy(
         artifact,
         tmp_path / f"notice-{notice.split()[0]}.sqlite",
@@ -5208,12 +3806,7 @@ def test_every_worker_notice_the_writer_accepts_still_reads_back(
 def test_free_text_in_dpia_reference_stays_checkable(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """A free-text field must not gain a vocabulary by accident.
-
-    The other two keys well-formed, `dpia_reference` holding a sentence
-    `reg.identity` neither knows nor checks: still CHECKABLE, and the sentence
-    quoted back.
-    """
+    """A free-text field must not gain a vocabulary by accident."""
     edited = _copy(
         artifact,
         tmp_path / "free-text-dpia.sqlite",
@@ -5225,25 +3818,8 @@ def test_free_text_in_dpia_reference_stays_checkable(
     assert "anything at all" in row.detail
 
 
-# --------------------------------------------------------------------------
-# Held to `reg.graph` and to `reg.chain`. The copies, and the behaviour behind
-# them.
-# --------------------------------------------------------------------------
-
-
 def test_the_cold_read_names_the_record_chains_reg_chain_walks() -> None:
-    """The second copy, checked (issue #242). `reg.query` cannot import
-    `reg.chain` at module level — it reaches `reg.stream` — so the party, table
-    and count key of every record chain are spelled a second time in
-    `reg.query`. This is what pays for that.
-
-    The same discipline as the recompute keys next door, and the failure it
-    prevents is sharper: a table this copy did not name is a chain the cold read
-    counts zero records in, and zero records is how it reports **ABSENT**. So a
-    record kind added to `reg.chain` and not here would make an artifact holding
-    a signed chain report that it holds none — the one direction of error a
-    tamper-evidence row must not have.
-    """
+    """The second copy, checked (issue #242). `reg.query` cannot import"""
     walked = tuple(
         (str(spec.role), record.table, record.count_key)
         for spec in chain.CHAINS
@@ -5260,21 +3836,7 @@ def test_the_cold_read_names_the_record_chains_reg_chain_walks() -> None:
 
 
 def test_the_cold_read_names_the_recompute_keys_the_builder_refuses_on() -> None:
-    """The copy, checked. `reg.query` cannot import `reg.graph` — the boundary
-    test at the top of this file walks the whole AST, so a deferred import would
-    not get past it either — so the keys `envelope_at` refuses on are spelled a
-    second time in `reg.query`. This is what pays for that.
-
-    The same discipline as
-    `test_the_meta_keys_this_module_reads_are_the_ones_the_builder_writes`: a
-    rename on either side would otherwise turn the report into a quiet
-    disagreement with the reader it is describing.
-
-    **Both halves of the split, since issue #241.** The report names the keys it
-    compared *and* the recorded ones it did not, so an assessor is not left to
-    subtract one list from another; a copy of only the first would let the
-    second go stale silently, which is the shape of the defect #241 fixed.
-    """
+    """The copy, checked. `reg.query` cannot import `reg.graph` — the boundary"""
     assert query.COLD_READ_RECOMPUTE_KEYS == graph.RECOMPUTE_ENVIRONMENT_KEYS, (
         "reg.query's copy of the recompute keys has drifted from "
         "reg.graph.RECOMPUTE_ENVIRONMENT_KEYS. The cold read would then report "
@@ -5294,12 +3856,7 @@ def test_the_cold_read_names_the_recompute_keys_the_builder_refuses_on() -> None
 def test_the_cold_read_reports_the_environment_the_builder_reads_back(
     artifact: Path,
 ) -> None:
-    """One environment, two readers, and they must agree on every key.
-
-    `reg.graph.recorded_environment` is the builder-side reader. The cold read
-    does not call it and must still quote the same six values, or the report
-    describes a file nobody else sees.
-    """
+    """One environment, two readers, and they must agree on every key."""
     conn = store.connect(artifact)
     try:
         recorded = graph.recorded_environment(conn)
@@ -5317,16 +3874,7 @@ def test_the_cold_read_reports_the_environment_the_builder_reads_back(
 def test_the_cold_read_agrees_with_envelope_at_about_a_recompute(
     artifact: Path, tmp_path: Path, matching: bool
 ) -> None:
-    """**BOTH SIDES.** `recompute_permitted` is `True` exactly when
-    `reg.graph.envelope_at` will recompute a discarded polygon.
-
-    The matching case is this machine, which wrote the file. The mismatched case
-    edits one recorded key to a machine this is not — the same edit issue #201's
-    own tests make — and both readers have to change their answer together. A
-    report that said *permitted* where `envelope_at` refuses would be worse than
-    no report: an assessor would go looking for a geometry disagreement that the
-    reader was never going to let them see.
-    """
+    """**BOTH SIDES.** `recompute_permitted` is `True` exactly when"""
     target = artifact
     if not matching:
         target = _copy(
@@ -5369,12 +3917,7 @@ def test_the_cold_read_agrees_with_envelope_at_about_a_recompute(
 def test_a_file_with_no_environment_refuses_a_recompute_on_both_readers(
     artifact: Path, tmp_path: Path
 ) -> None:
-    """The third arm, where `permitted` is `None` and `envelope_at` still says
-    no — and says no *differently*, because nothing was compared.
-
-    Without this, `None` and `False` could be collapsed into one falsey value
-    and every test above would still pass.
-    """
+    """The third arm, where `permitted` is `None` and `envelope_at` still says"""
     stripped = _copy(
         artifact,
         tmp_path / "unattributable.sqlite",
@@ -5399,23 +3942,8 @@ def test_a_file_with_no_environment_refuses_a_recompute_on_both_readers(
     assert "states no" in str(caught.value)
 
 
-# --------------------------------------------------------------------------
-# The report's own refusals, and the CLI.
-# --------------------------------------------------------------------------
-
-
 def test_a_sixth_state_is_refused(artifact: Path) -> None:
-    """A row may only carry one of the five. A sixth is a state nobody defined
-    the relationship of to a pass, and a caller reading it would have to guess.
-
-    **This test used to refuse a fifth, and issue #242 was the deliberate act it
-    existed to force.** It is not an obstacle that was routed around: the fifth
-    state was added because `chain-intact` fits none of the four — the file
-    alone cannot check it, it is not unverifiable, the chain is not absent, and
-    nothing failed to be established — and because flattening it into a
-    neighbour would report a deliberate gate as a defect. Editing this line is
-    the cost of that, and the cost is paid once per state rather than never.
-    """
+    """A row may only carry one of the five. A sixth is a state nobody defined"""
     with pytest.raises(QueryError) as caught:
         query.ColdReadClaim(
             claim=query.CLAIM_ENVIRONMENT,
@@ -5442,9 +3970,7 @@ def test_a_sixth_state_is_refused(artifact: Path) -> None:
 
 
 def test_a_partial_report_is_refused(artifact: Path) -> None:
-    """Every claim gets a row. A row omitted and a row reporting ABSENT are
-    different facts, and a report that could omit one would make them look the
-    same to a reader counting rows."""
+    """Every claim gets a row. A row omitted and a row reporting ABSENT are"""
     full = _cold_read(artifact)
     with pytest.raises(QueryError) as caught:
         query.ColdRead(
@@ -5459,21 +3985,12 @@ def test_a_partial_report_is_refused(artifact: Path) -> None:
 
 
 def test_the_cli_prints_the_cold_read(artifact: Path, capsys) -> None:
-    """`--cold-read` on an artifact from `main`: exit 0 and one row per claim,
-    each with its state and its detail. Exit 0 is not a claim that every row
-    passed — four of the six are CHECKABLE here and two are ABSENT, and a state
-    short of CHECKABLE is the report working rather than the run failing; only a
-    row that could not be *evaluated* is exit 1."""
+    """`--cold-read` on an artifact from `main`: exit 0 and one row per claim,"""
     code = query.main([str(artifact), "--cold-read"])
     out = capsys.readouterr().out
     assert code == query.EXIT_OK
     for claim, state in COLD_READ_TODAY.items():
         assert f"{claim}: {state}" in out
-    # `READABLE-NOT-CHECKABLE` was asserted present here until issue #258 moved
-    # the last row out of it. It is not gone from the vocabulary — the negatives
-    # above reach it — but no shipped fixture reports it any more, and an
-    # assertion that a state appears on a *healthy* artifact could only be kept
-    # true by leaving a gap open.
     assert f"{query.CLAIM_REACHED_POINT}: {query.CHECKABLE}" in out
     assert "recompute permitted: yes" in out
 
@@ -5481,14 +3998,7 @@ def test_the_cli_prints_the_cold_read(artifact: Path, capsys) -> None:
 def test_the_cli_prints_the_fifth_state_on_an_attested_artifact(
     attested: tuple[Path, Path], capsys
 ) -> None:
-    """And exit 0 with it. `CHECKABLE-WITH-A-KEY-THE-FILE-DOES-NOT-CONTAIN` is
-    not a could-not-evaluate: nothing failed to be established, so a `1` here
-    would be red on every artifact this project builds with a record stream.
-
-    The printed row must carry the whole state string, because that string *is*
-    the finding — an assessor who saw only "CHECKABLE" would take the file to
-    settle tamper-evidence on its own.
-    """
+    """And exit 0 with it. `CHECKABLE-WITH-A-KEY-THE-FILE-DOES-NOT-CONTAIN` is"""
     code = query.main([str(attested[0]), "--cold-read"])
     out = capsys.readouterr().out
     assert code == query.EXIT_OK
@@ -5501,9 +4011,7 @@ def test_the_cli_prints_the_fifth_state_on_an_attested_artifact(
 def test_the_cli_refuses_a_key_it_would_otherwise_drop_on_a_cold_read(
     artifact: Path, tmp_path: Path, capsys
 ) -> None:
-    """`--cold-read --keyring K` reads no key, so it is refused rather than
-    ignored. Same rule as every other flag pairing here: a flag that is silently
-    dropped reads as one that was applied."""
+    """`--cold-read --keyring K` reads no key, so it is refused rather than"""
     code = query.main(
         [str(artifact), "--cold-read", "--keyring", str(tmp_path / "absent.json")]
     )
@@ -5512,9 +4020,7 @@ def test_the_cli_refuses_a_key_it_would_otherwise_drop_on_a_cold_read(
 
 
 def test_the_cold_read_is_in_the_list_output(capsys) -> None:
-    """`--list` names it. A reader who does not know the flag exists cannot run
-    the one check this track ships, and a name missing from the list reads as a
-    milestone that has not landed."""
+    """`--list` names it. A reader who does not know the flag exists cannot run"""
     query.main(["--list"])
     out = capsys.readouterr().out
     assert "--cold-read" in out
@@ -5525,23 +4031,6 @@ def test_the_cold_read_is_in_the_list_output(capsys) -> None:
         )
 
 
-# --------------------------------------------------------------------------
-# THE HELP TEXT NAMES THE STATES THE REPORT CAN PRODUCE (issue #272).
-#
-# `--help` listed four of them from issue #242 — which added the fifth — until
-# this check existed. That is the shape of staleness this repository is worst
-# at catching: the string is prose, it is printed at runtime, nothing computes
-# anything from it, and the one state it left out was the one whose name a
-# reader could not guess. Four names read as a complete set, so an assessor
-# meeting CHECKABLE-WITH-A-KEY-THE-FILE-DOES-NOT-CONTAIN in a report had been
-# told by --help that it was not a state.
-# --------------------------------------------------------------------------
-
-#: A state is one all-caps token. Matching on tokens rather than on substrings
-#: is what makes the check able to fail on the row it is most likely to miss:
-#: `CHECKABLE` is a prefix of two of the other four, so `state in text` would
-#: report the bare `CHECKABLE` as named by a help string that dropped it and
-#: kept `CHECKABLE-WITH-A-KEY-THE-FILE-DOES-NOT-CONTAIN`.
 _STATE_TOKEN = re.compile(r"[A-Z][A-Z-]*[A-Z]")
 
 
@@ -5552,14 +4041,7 @@ def _states_missing_from(text: str) -> tuple[str, ...]:
 
 
 def _cold_read_help() -> str:
-    """`--cold-read`'s help string, before argparse wraps it.
-
-    The string as written rather than as formatted: argparse hands it to
-    `textwrap`, which breaks on hyphens, so a state name is one token here and
-    may be several in `--help` output at a narrow terminal width. The stale
-    string this test exists for is stale in the source, which is where it is
-    read.
-    """
+    """`--cold-read`'s help string, before argparse wraps it."""
     for action in query._parser()._actions:
         if "--cold-read" in action.option_strings:
             assert action.help, "--cold-read carries no help string at all"
@@ -5571,14 +4053,7 @@ def _cold_read_help() -> str:
 
 
 def test_the_cold_read_help_names_every_state_the_report_can_report() -> None:
-    """Every member of `COLD_READ_STATES`, so the next one cannot be left out.
-
-    `--help` is where a reader meets the vocabulary, and a state the report can
-    print and the help does not name is a state that reads as an error when it
-    arrives. Held against the constant rather than against a list written here:
-    a sixth state is added by editing `COLD_READ_STATES`, and this fails at that
-    commit rather than at the one that ships a report nobody can read.
-    """
+    """Every member of `COLD_READ_STATES`, so the next one cannot be left out."""
     missing = _states_missing_from(_cold_read_help())
     assert not missing, (
         f"--cold-read's help does not name {list(missing)}. Every state the "
@@ -5588,32 +4063,13 @@ def test_the_cold_read_help_names_every_state_the_report_can_report() -> None:
 
 
 def test_the_help_state_check_says_no_to_the_string_this_repo_shipped() -> None:
-    """THE NEGATIVE, and the doctored string is the real one (issue #272).
-
-    Deleting the fifth state from the current help reproduces exactly what
-    `--cold-read` printed from issue #242 until #272 — so this asserts the check
-    would have caught it, which is the only evidence that it can catch the next
-    one.
-    """
+    """THE NEGATIVE, and the doctored string is the real one (issue #272)."""
     stale = _cold_read_help().replace(query.CHECKABLE_WITH_A_KEY + ", ", "")
     assert query.CHECKABLE_WITH_A_KEY not in stale, (
         "the fifth state is still in the doctored string, so this negative is "
         "feeding the check the healthy input and proving nothing"
     )
-    # Equality and not membership: the four states still named must come back
-    # present. A check that said no to everything once one row was gone would be
-    # no more useful than one that never said no.
     assert _states_missing_from(stale) == (query.CHECKABLE_WITH_A_KEY,)
-
-
-# ---------------------------------------------------------------------------
-# Anchor status — per-epoch, per-scheme, as checked (issue #318)
-# ---------------------------------------------------------------------------
-#
-# The TSA fixture is the committed openssl-minted token in tests/fixtures: its
-# messageImprint is SHA-256 over _TSA_FIXTURE_HEAD, so a receipt stored against
-# that head is a genuine anchor and a receipt stored against any other head is
-# a tampered one. No network anywhere in these tests.
 
 
 _FIXTURES = Path(__file__).parent / "fixtures"
@@ -5679,10 +4135,7 @@ def test_anchor_status_anchored_reports_valid(tmp_path: Path) -> None:
 
 
 def test_anchor_status_without_roots_is_could_not_evaluate(tmp_path: Path) -> None:
-    """The receipt is genuine and names this artifact's head, but the file
-    does not carry the TSA's trust roots and none were offered: the imprint
-    is checked, the signature is not, and the epoch reports
-    COULD-NOT-EVALUATE rather than VALID."""
+    """The receipt is genuine and names this artifact's head, but the file"""
     conn = _anchor_epoch_db(tmp_path, {("policy", 0): _TSA_FIXTURE_HEAD})
     _store_tsa_receipt(conn)
     status = query.anchor_status(conn)
@@ -5702,8 +4155,7 @@ def test_anchor_status_unanchored(tmp_path: Path) -> None:
 
 
 def test_anchor_status_tampered_receipt_is_invalid(tmp_path: Path) -> None:
-    """The receipt is the fixture's, but the epoch head is not the fixture's:
-    the imprint check needs no trust roots, so tampering reads as INVALID."""
+    """The receipt is the fixture's, but the epoch head is not the fixture's:"""
     conn = _anchor_epoch_db(tmp_path, {("policy", 0): b"\x99" * 32})
     _store_tsa_receipt(conn)
     status = query.anchor_status(conn)
@@ -5727,9 +4179,7 @@ def test_anchor_status_unknown_scheme_is_could_not_evaluate(
 
 
 def test_anchor_status_state_spelling_matches_the_anchor_modules() -> None:
-    """The three states are spelled once, in the anchor modules. This module
-    carries them as strings because it cannot import the modules at module
-    level — so the spelling is asserted here, not assumed."""
+    """The three states are spelled once, in the anchor modules. This module"""
     expected = {"VALID", "INVALID", "COULD-NOT-EVALUATE"}
     assert {s.value for s in anchor_tsa.AnchorState} == expected
     assert {s.value for s in anchor_rekor.AnchorState} == expected
@@ -5737,8 +4187,7 @@ def test_anchor_status_state_spelling_matches_the_anchor_modules() -> None:
 
 
 def test_anchor_status_reports_per_epoch_presence(tmp_path: Path) -> None:
-    """Two epochs, one anchored: the status names which epoch is which, and
-    the unanchored epoch reports COULD-NOT-EVALUATE rather than disappearing."""
+    """Two epochs, one anchored: the status names which epoch is which, and"""
     conn = _anchor_epoch_db(
         tmp_path,
         {("policy", 0): _TSA_FIXTURE_HEAD, ("policy", 1): b"\x88" * 32},
@@ -5767,9 +4216,7 @@ def test_render_anchor_status_names_epochs_schemes_and_states(
 def test_incident_report_includes_anchoring_where_present(
     tmp_path: Path,
 ) -> None:
-    """An artifact with receipts gets an anchor posture on the incident
-    report — here via the early could-not-evaluate path, since the fixture DB
-    holds no declarations."""
+    """An artifact with receipts gets an anchor posture on the incident"""
     conn = _anchor_epoch_db(tmp_path, {("policy", 0): _TSA_FIXTURE_HEAD})
     _store_tsa_receipt(conn)
     report = query.incident_report(conn, 0.0, None)

@@ -1,23 +1,4 @@
-"""`reg.commit` — the external commitment to the two chain heads.
-
-Issue #83, the second half. `reg.chain` proves the records were not edited under
-the keys that signed them; it cannot see a history re-issued offline by their
-author, and the author is the party a regulator distrusts most. These tests are
-about the two things that change that, and about the two things that must never
-be confused with it:
-
-* **A commitment that does not match the artifact fails**, and it fails without
-  the witness key — the recorded heads are compared against the ones this
-  artifact's own records produce, so anyone holding the file can see a re-issued
-  chain.
-* **An absent commitment never reads as a present one.** `COMMITMENT: NONE`,
-  a missing key, an unknown scheme and a missing witness key are four different
-  could-not-evaluates, and not one of them is VALID.
-
-Both directions have a negative. A commitment check that has only ever been run
-against a good artifact is the check-that-cannot-fail this repository is built
-against.
-"""
+"""`reg.commit` — the external commitment to the two chain heads."""
 
 from __future__ import annotations
 
@@ -60,8 +41,6 @@ from reg.scenarios import SCENARIOS
 from reg.sim import provenance
 from reg.stream import write_frames
 
-#: The same coarse fixture `tests/test_chain.py` walks: `declared_violation` at
-#: a tenth of its frame rate. The run is not what is under test here.
 FIXTURE_DT = 0.1
 FIXTURE_REPLAN_S = 0.5
 FIXTURE_HORIZON_S = 0.5
@@ -76,12 +55,6 @@ TEST_IDENTITY = RunIdentity.declare(
     operator_id="op-test",
 )
 
-#: What every build in this file states about the obligations
-#: `docs/limitations.md` §8 names (issue #125). Required at build with no
-#: default, and declared once here for `TEST_IDENTITY`'s reason: a value that varied
-#: per call would make two artifacts in this file two different runs. These
-#: tests are not about the disclosure keys — `tests/test_personal_data.py` and
-#: `tests/test_graph.py` are — so they state one and move on.
 TEST_DISCLOSURES = Disclosures.declare(
     worker_notice="not-given",
     dpia_reference=DPIA_NONE,
@@ -89,11 +62,6 @@ TEST_DISCLOSURES = Disclosures.declare(
 )
 
 WITNESS_ID = "site-safety-officer"
-
-
-# --------------------------------------------------------------------------
-# Fixtures
-# --------------------------------------------------------------------------
 
 
 def _stream(tmp_path: Path):
@@ -117,8 +85,6 @@ def _records(csv, scn, tmp_path: Path):
         replan_interval_s=FIXTURE_REPLAN_S,
         declaration_horizon_s=FIXTURE_HORIZON_S,
         watchdog_period_s=FIXTURE_WATCHDOG_S,
-        # The grid `_build` hands `graph.build` below, not the module default:
-        # one run, one discretisation (issue #106).
         substep_dt=_FAST["substep_dt"],
     )
 
@@ -183,11 +149,6 @@ def _set_meta(path: Path, key: str, value: str) -> None:
         conn.close()
 
 
-# --------------------------------------------------------------------------
-# The heads themselves
-# --------------------------------------------------------------------------
-
-
 def test_the_heads_are_the_fold_of_the_chain(committed: Path) -> None:
     """`chain_heads` is `reg.chain`'s own walk, not a second implementation."""
     conn = store.connect(committed)
@@ -207,8 +168,7 @@ def test_the_heads_are_the_fold_of_the_chain(committed: Path) -> None:
 
 
 def test_an_empty_chain_has_the_genesis_hash_as_its_head(tmp_path: Path) -> None:
-    """A definition, not a fallback: committing to "this chain was empty" is a
-    true statement, and it leaves an empty chain constrained rather than free."""
+    """A definition, not a fallback: committing to "this chain was empty" is a"""
     csv, scn = _stream(tmp_path)
     out = tmp_path / "empty.sqlite"
     graph.build(
@@ -235,11 +195,6 @@ def test_an_empty_chain_has_the_genesis_hash_as_its_head(tmp_path: Path) -> None
 def test_a_head_that_is_not_a_digest_is_refused() -> None:
     with pytest.raises(CommitmentError, match="lowercase hex"):
         ChainHeads(declaration_head="nope", verdict_head=GENESIS_HASH)
-
-
-# --------------------------------------------------------------------------
-# The preimage
-# --------------------------------------------------------------------------
 
 
 def test_two_different_commitments_do_not_share_a_preimage() -> None:
@@ -281,11 +236,6 @@ def test_a_preimage_over_nothing_is_refused(
         commitment_bytes(scheme, witness_id, heads)
 
 
-# --------------------------------------------------------------------------
-# The happy path, and what it is allowed to claim
-# --------------------------------------------------------------------------
-
-
 def test_a_committed_artifact_verifies_under_its_witness(
     committed: Path, witness: Witness
 ) -> None:
@@ -299,12 +249,7 @@ def test_a_committed_artifact_verifies_under_its_witness(
 def test_the_artifact_says_what_the_witness_scheme_does_not_prove(
     committed: Path,
 ) -> None:
-    """The honesty note is in the file, not only in the module docstring.
-
-    An assessor reading `commitment: witness-hmac-sha256-v1` and taking it for a
-    timestamp has been misled by this project. The artifact is the thing handed
-    over, so the disclaimer travels in it.
-    """
+    """The honesty note is in the file, not only in the module docstring."""
     statement = _meta(committed, META_COMMITMENT_STATEMENT)
     assert statement is not None
     assert "NOT a third-party timestamp" in statement
@@ -324,22 +269,10 @@ def test_the_check_describes_itself_in_one_line(
     assert WITNESS_SCHEME in _check(committed, witness).describe()
 
 
-# --------------------------------------------------------------------------
-# THE NEGATIVES. Each one is a way the check must be able to say no.
-# --------------------------------------------------------------------------
-
-
 def test_a_tampered_chain_no_longer_matches_the_heads_it_committed_to(
     committed: Path, witness: Witness, tmp_path: Path
 ) -> None:
-    """The whole point, in one test.
-
-    One record altered and **re-signed**, so its MAC verifies again. That is the
-    strongest form of the attack the commitment exists for: the author, holding
-    every key, rewriting the record. The chain still breaks at the successor
-    here — but re-issuing the *whole* history would not break even that, and the
-    committed heads are what would still not match.
-    """
+    """The whole point, in one test."""
     copy = tmp_path / "tampered.sqlite"
     keyring = chain.load_keyring(committed.parent / "keyring.json")
     chain.tamper(
@@ -356,9 +289,7 @@ def test_a_tampered_chain_no_longer_matches_the_heads_it_committed_to(
 def test_a_re_issued_chain_is_caught_without_the_witness_key_at_all(
     committed: Path, tmp_path: Path
 ) -> None:
-    """The strongest property here, and the reason the heads are stored beside
-    the signature rather than only inside it: *anybody* holding the file can
-    compare the committed heads against the records it contains."""
+    """The strongest property here, and the reason the heads are stored beside"""
     copy = tmp_path / "tampered-nokey.sqlite"
     keyring = chain.load_keyring(committed.parent / "keyring.json")
     chain.tamper(
@@ -371,13 +302,7 @@ def test_a_re_issued_chain_is_caught_without_the_witness_key_at_all(
 def test_rewriting_the_recorded_heads_to_match_breaks_the_signature(
     committed: Path, witness: Witness, tmp_path: Path
 ) -> None:
-    """The other half of the pincer, and the step the previous test leaves open.
-
-    An author who alters the records and then rewrites the recorded heads to
-    match makes step 1 agree again. Step 2 is what still says no, and producing
-    a signature that passes it needs the second party's key — which is the whole
-    mechanism, stated as a test rather than as a claim.
-    """
+    """The other half of the pincer, and the step the previous test leaves open."""
     copy = tmp_path / "reheaded.sqlite"
     keyring = chain.load_keyring(committed.parent / "keyring.json")
     chain.tamper(
@@ -404,8 +329,6 @@ def test_a_forged_signature_does_not_verify(
 ) -> None:
     copy = tmp_path / "resigned.sqlite"
     copy.write_bytes(committed.read_bytes())
-    # Since #317 the per-scheme key is what verification reads; the
-    # un-suffixed key is the legacy copy old readers fall back to.
     _set_meta(copy, f"{META_COMMITMENT_SIGNATURE}:{WITNESS_SCHEME}", "0" * 64)
     check = _check(copy, witness)
     assert check.state is CommitmentState.INVALID
@@ -415,13 +338,7 @@ def test_a_forged_signature_does_not_verify(
 def test_an_artifact_closed_with_no_supplier_says_so_and_is_not_a_pass(
     uncommitted: Path,
 ) -> None:
-    """THE NEGATIVE for "silence must not read as commitment".
-
-    Two assertions, and the second is the one that matters: the key is present
-    and says `none`, so a reader is *told* the chain is uncommitted rather than
-    left to infer it from an absence — and the verdict is could-not-evaluate,
-    never VALID.
-    """
+    """THE NEGATIVE for "silence must not read as commitment"."""
     assert _meta(uncommitted, META_COMMITMENT) == COMMITMENT_NONE
     check = _check(uncommitted, None)
     assert check.state is CommitmentState.COULD_NOT_EVALUATE
@@ -439,13 +356,7 @@ def test_an_uncommitted_artifact_is_not_a_pass_even_with_a_witness_in_hand(
 def test_an_artifact_predating_the_interface_is_distinguishable_from_an_uncommitted_one(
     uncommitted: Path, tmp_path: Path
 ) -> None:
-    """A missing key and `none` are different facts and get different reasons.
-
-    "This build had no witness" is a statement about the run. "This file was
-    written before commitments existed" is a statement about the reader's
-    situation. Collapsing them would tell an assessor the first when the truth
-    is the second.
-    """
+    """A missing key and `none` are different facts and get different reasons."""
     copy = tmp_path / "old.sqlite"
     copy.write_bytes(uncommitted.read_bytes())
     conn = sqlite3.connect(copy)
@@ -464,9 +375,7 @@ def test_an_artifact_predating_the_interface_is_distinguishable_from_an_uncommit
 def test_a_scheme_this_version_does_not_implement_is_unchecked_not_uncommitted(
     committed: Path, tmp_path: Path
 ) -> None:
-    """An adapter from a newer version — RFC 3161, a transparency log — must
-    come back could-not-evaluate. Reporting it as uncommitted would be a finding
-    about an artifact that may be committed better than this one can check."""
+    """An adapter from a newer version — RFC 3161, a transparency log — must"""
     copy = tmp_path / "future.sqlite"
     copy.write_bytes(committed.read_bytes())
     _set_meta(copy, META_COMMITMENT, "rfc3161-v1")
@@ -498,27 +407,15 @@ def test_matching_heads_with_no_witness_key_is_not_a_pass(committed: Path) -> No
 def test_the_wrong_witness_is_could_not_evaluate_rather_than_a_finding(
     committed: Path
 ) -> None:
-    """A verifier holding somebody else's key has learned nothing about this
-    artifact, and reporting that as tampering would be a false accusation."""
+    """A verifier holding somebody else's key has learned nothing about this"""
     other = generate_witness("someone-else")
     check = _check(committed, other)
     assert check.state is CommitmentState.COULD_NOT_EVALUATE
     assert "someone-else" in check.reason
 
 
-# --------------------------------------------------------------------------
-# Independence: a witness is a *second* party
-# --------------------------------------------------------------------------
-
-
 def test_a_witness_holding_a_record_signing_key_is_refused() -> None:
-    """THE NEGATIVE for the independence argument.
-
-    A witness who is the signer produces a signature indistinguishable from a
-    real one, so it has to be refused where it is made — nothing downstream of
-    a common-cause failure can detect it. Same shape as `reg/enforce.py` not
-    importing from `declare/`.
-    """
+    """THE NEGATIVE for the independence argument."""
     keyring = generate_keyring()
     for role in chain.ROLES:
         impostor = Witness(
@@ -538,11 +435,6 @@ def test_the_independence_check_refuses_the_wrong_types() -> None:
         check_witness_is_independent("not a witness", generate_keyring())
     with pytest.raises(CommitmentError, match="takes a Keyring"):
         check_witness_is_independent(generate_witness(WITNESS_ID), "not a keyring")
-
-
-# --------------------------------------------------------------------------
-# The witness file
-# --------------------------------------------------------------------------
 
 
 def test_a_witness_file_round_trips_and_is_owner_only(tmp_path: Path) -> None:
@@ -603,14 +495,8 @@ def test_write_witness_refuses_something_that_is_not_a_witness(tmp_path: Path) -
 
 
 def test_a_generated_witness_key_is_not_seeded() -> None:
-    """A seeded secret is not a secret: a witness key recomputable from the
-    artifact would let its own author produce the second party's signature."""
+    """A seeded secret is not a secret: a witness key recomputable from the"""
     assert generate_witness(WITNESS_ID) != generate_witness(WITNESS_ID)
-
-
-# --------------------------------------------------------------------------
-# The interface itself
-# --------------------------------------------------------------------------
 
 
 def test_a_commitment_under_an_unknown_scheme_cannot_be_constructed() -> None:
@@ -630,8 +516,7 @@ def test_a_commitment_with_an_empty_proof_is_refused() -> None:
 def test_the_committer_is_callable_with_heads_and_nothing_else(
     witness: Witness,
 ) -> None:
-    """The interface is `(ChainHeads) -> Commitment`, which is what makes an RFC
-    3161 or transparency-log adapter a new class rather than a rewrite."""
+    """The interface is `(ChainHeads) -> Commitment`, which is what makes an RFC"""
     heads = ChainHeads(declaration_head="a" * 64, verdict_head="b" * 64)
     made = WitnessCommitter(witness)(heads)
     assert isinstance(made, Commitment)
@@ -652,14 +537,8 @@ def test_a_committer_cannot_be_relabelled_as_another_scheme(
         WitnessCommitter(witness, scheme="rfc3161-v1")
 
 
-# --------------------------------------------------------------------------
-# What `build` does with a supplier
-# --------------------------------------------------------------------------
-
-
 def test_a_commitment_without_a_record_stream_is_refused(tmp_path: Path) -> None:
-    """There is no chain to commit to, and a signature over two genesis hashes
-    would verify and say nothing."""
+    """There is no chain to commit to, and a signature over two genesis hashes"""
     with pytest.raises(graph.GraphBuildError, match="no record stream"):
         _build(tmp_path, "no-records.sqlite", witness=generate_witness("w"), records=False)
 
@@ -681,9 +560,7 @@ def test_a_supplier_that_is_not_callable_is_refused(tmp_path: Path) -> None:
 
 
 def test_a_supplier_that_commits_to_other_heads_is_refused(tmp_path: Path) -> None:
-    """A commitment over heads that are not this artifact's would verify against
-    itself and fail against the file it is in — which is the one failure mode
-    that looks like tampering and is not."""
+    """A commitment over heads that are not this artifact's would verify against"""
     csv, scn = _stream(tmp_path)
     liar = generate_witness("liar")
 
@@ -729,9 +606,7 @@ def test_the_committed_heads_are_written_into_the_artifact(
 def test_a_committed_build_is_still_byte_reproducible(
     tmp_path: Path, witness: Witness
 ) -> None:
-    """Same stream, same declared start, same witness key — same bytes. The
-    commitment is a deterministic function of the heads, so it does not become
-    the one thing in the artifact that moves between two runs."""
+    """Same stream, same declared start, same witness key — same bytes. The"""
     a = _build(tmp_path, "a.sqlite", witness=witness)
     b = _build(tmp_path, "b.sqlite", witness=witness)
     assert a.read_bytes() == b.read_bytes()

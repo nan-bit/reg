@@ -1,23 +1,4 @@
-"""The proprioception-only envelope: the boundary, the invariants, the refusals.
-
-Three kinds of test live here, and the second two are the ones that matter.
-
-*The boundary.* `reg.envelope` must not be able to see Layer B. That is asserted
-against the module's own source, not against a comment, because the failure mode
-is an agent in a hurry adding `from reg.world import Obstacle` to make one thing
-work.
-
-*The invariants.* The envelope is an under-approximation built by sampling, so
-the properties worth testing are structural rather than numeric: more sampling
-cannot shrink it, a longer horizon cannot shrink it, the current body is always
-inside it, and the same seed gives the same bytes — in a fresh process, not just
-a fresh call.
-
-*The refusals.* Everything here that gates something downstream is fed the
-condition it guards against and asserted to say no: an empty geometry, a state
-outside its own limits, a sample count too small to hold the corner controls, a
-`StateFrame`, `seed=None`.
-"""
+"""The proprioception-only envelope: the boundary, the invariants, the refusals."""
 
 from __future__ import annotations
 
@@ -62,9 +43,6 @@ from reg.types import (
     VelocitySource,
 )
 
-# A two-link arm, stated here rather than imported from reg.world: these tests
-# are about the envelope, and coupling them to a Layer B fixture would make a
-# change to the demo world look like an envelope regression.
 LIMITS = Limits(
     q_min=np.array([-np.pi, -2.6]),
     q_max=np.array([np.pi, 2.6]),
@@ -92,17 +70,8 @@ def body(q: ProprioState | np.ndarray) -> Polygon:
     return unary_union(link_polygons(q, LIMITS, ORIGIN_FRAME))
 
 
-# --------------------------------------------------------------------------
-# The Layer A boundary
-# --------------------------------------------------------------------------
-
-
 def test_envelope_module_imports_nothing_from_layer_b() -> None:
-    """The signature is the enforcement; this is the test that keeps it one.
-
-    Parsed from source rather than sniffed from the module namespace, so an
-    import inside a function body is caught too.
-    """
+    """The signature is the enforcement; this is the test that keeps it one."""
     source = pathlib.Path(reg.envelope.__file__).read_text()
     forbidden_modules = {"reg.world", "reg.scenarios"}
     forbidden_names = {"World", "Room", "Obstacle", "StateFrame"}
@@ -138,13 +107,7 @@ def test_envelope_namespace_holds_no_layer_b_type() -> None:
 
 
 def test_compute_envelope_refuses_a_stateframe() -> None:
-    """The negative test for the boundary: a mixed-layer frame is not narrowed.
-
-    `StateFrame` has `.q` and `.qd` and would duck-type straight through, so the
-    refusal has to be explicit — and it has to be a refusal rather than a silent
-    `.proprio()`, because the narrowing is what a reader of the calling code
-    sees.
-    """
+    """The negative test for the boundary: a mixed-layer frame is not narrowed."""
     frame = StateFrame(
         t=0.0,
         q=np.array([0.2, 0.4]),
@@ -157,11 +120,6 @@ def test_compute_envelope_refuses_a_stateframe() -> None:
     )
     with pytest.raises(TypeError, match="ProprioState"):
         compute_envelope(frame, LIMITS, n_samples=N)  # type: ignore[arg-type]
-
-
-# --------------------------------------------------------------------------
-# What the envelope contains
-# --------------------------------------------------------------------------
 
 
 def test_returns_a_single_polygon() -> None:
@@ -186,14 +144,7 @@ def test_moving_envelope_contains_the_current_body_too() -> None:
 
 
 def test_corner_controls_are_included() -> None:
-    """Every combination of ±qdd_max must actually be in the sample.
-
-    The expected configuration comes from the closed form
-    `q(H) = q0 + qd0*H + 0.5*u*H**2`, i.e. from the physics rather than from a
-    re-run of the integrator, and the horizon is short enough that no joint or
-    velocity bound is active over it — so if a corner were missing from the
-    sample, this body would stick out of the envelope.
-    """
+    """Every combination of ±qdd_max must actually be in the sample."""
     horizon = 4 * SUBSTEP_DT
     poly = compute_envelope(MOVING, LIMITS, horizon=horizon, n_samples=N_CORNERS)
 
@@ -211,19 +162,8 @@ def test_corner_controls_are_included() -> None:
             )
 
 
-# --------------------------------------------------------------------------
-# Monotonicity — an inner approximation may not shrink
-# --------------------------------------------------------------------------
-
-
 def test_area_is_monotone_in_the_horizon() -> None:
-    """More time cannot mean less reachable region.
-
-    The substep grid has a fixed resolution rather than a fixed count, so the
-    sample times of a short horizon are a prefix of those of a long one and the
-    containment is exact; 0.13 s is in the list because it is deliberately not a
-    whole number of substeps.
-    """
+    """More time cannot mean less reachable region."""
     areas = [
         envelope_area(compute_envelope(MOVING, LIMITS, horizon=h, n_samples=N))
         for h in (0.05, 0.1, 0.13, 0.2, 0.4)
@@ -237,15 +177,7 @@ def test_area_is_monotone_in_the_horizon() -> None:
 
 
 def test_more_samples_never_shrinks_the_envelope() -> None:
-    """The negative test for the union: an inner approximation must not shrink.
-
-    Sample sets are nested by construction — corners first, then interior draws
-    consumed from the generator in a fixed row-major order — so a larger
-    `n_samples` unions a superset of bodies. If the area ever falls, the union
-    is dropping geometry, which is a bug that would otherwise show up only as an
-    envelope that is quietly too small: exactly the direction that makes an
-    under-approximation dangerous.
-    """
+    """The negative test for the union: an inner approximation must not shrink."""
     counts = [N_CORNERS, 8, 16, 32, 64]
     areas = [envelope_area(compute_envelope(MOVING, LIMITS, n_samples=c)) for c in counts]
     for (c_lo, a_lo), (c_hi, a_hi) in zip(zip(counts, areas), zip(counts[1:], areas[1:])):
@@ -254,11 +186,6 @@ def test_more_samples_never_shrinks_the_envelope() -> None:
             f"({a_hi} < {a_lo})"
         )
     assert areas[-1] > areas[0], "more samples covered nothing new at all"
-
-
-# --------------------------------------------------------------------------
-# Determinism
-# --------------------------------------------------------------------------
 
 
 def test_same_seed_same_bytes() -> None:
@@ -276,12 +203,7 @@ def test_a_different_seed_draws_different_interior_controls() -> None:
 
 
 def test_hash_is_stable_in_a_fresh_process() -> None:
-    """Same seed, same bytes — across runs, which is the claim that matters.
-
-    A digest that is only stable inside one interpreter cannot support Phase 5:
-    the comparison there is between an envelope computed now and one recorded
-    days ago by another process.
-    """
+    """Same seed, same bytes — across runs, which is the claim that matters."""
     script = textwrap.dedent(
         """
         import numpy as np
@@ -324,9 +246,6 @@ def test_hash_ignores_representation_but_not_geometry() -> None:
     moved = Polygon([(0, 0), (1.5, 0), (1.5, 1), (0, 1)])
     assert envelope_hash(square) != envelope_hash(moved)
 
-    # Below the stated coordinate resolution, nothing has changed as far as the
-    # record is concerned. The resolution is a documented constant, not a
-    # threshold picked here.
     jitter = 10.0 ** -(HASH_COORD_PRECISION + 3)
     nudged = Polygon([(0, 0), (1 + jitter, 0), (1 + jitter, 1), (0, 1)])
     assert envelope_hash(square) == envelope_hash(nudged)
@@ -336,11 +255,6 @@ def test_horizon_changes_the_hash() -> None:
     a = compute_envelope(MOVING, LIMITS, horizon=0.1, n_samples=N)
     b = compute_envelope(MOVING, LIMITS, horizon=0.2, n_samples=N)
     assert envelope_hash(a) != envelope_hash(b)
-
-
-# --------------------------------------------------------------------------
-# Refusals — a check that cannot fail is not a check
-# --------------------------------------------------------------------------
 
 
 def test_seed_none_is_refused() -> None:
@@ -430,24 +344,9 @@ def test_area_of_a_known_region_is_its_area() -> None:
     assert envelope_area(Polygon([(0, 0), (2, 0), (2, 3), (0, 3)])) == pytest.approx(6.0)
 
 
-# ==========================================================================
-# The OUTER approximation (issue #82). A different set for a different job.
-#
-# `compute_envelope` above is an inner approximation and every test before this
-# point is about that. The tests here are about the opposite direction, and the
-# one that matters is the first: a bound that is not actually conservative is
-# worse than no bound at all, because the fault it exists to catch then fails
-# silently. So it is fed the extremal case — bang-bang controls, the ones that
-# reach furthest — and it ships with the negative that proves the test can fail.
-# ==========================================================================
-
 QD_MAX = np.asarray(LIMITS.qd_max, dtype=float)
 QDD_MAX = np.asarray(LIMITS.qdd_max, dtype=float)
 
-#: Starting states the soundness sweep runs from. Extended and folded, at rest
-#: and at the velocity bound, and one already pressed against a joint stop —
-#: the clamp is part of the model the outer set claims to bound, so a state that
-#: exercises it has to be in here.
 SOUNDNESS_STATES = (
     ProprioState(t=0.0, q=np.array([0.0, 0.0]), qd=np.array([0.0, 0.0]), base_vel=None),
     ProprioState(t=0.0, q=np.array([0.0, 2.6]), qd=np.array([0.0, 0.0]), base_vel=None),
@@ -457,10 +356,6 @@ SOUNDNESS_STATES = (
 )
 
 
-#: The same arm on a base that can drive (issue #163). Numbers a small AMR
-#: could plausibly carry, stated here rather than derived from anything: the
-#: point is that they are nonzero, and every assertion below is about the
-#: *difference* the base makes rather than about these values.
 MOBILE_LIMITS = dataclasses.replace(
     LIMITS,
     base_v_max=0.8,
@@ -471,12 +366,7 @@ MOBILE_LIMITS = dataclasses.replace(
 
 
 def _mobile(state: ProprioState, vx: float, vy: float, omega: float) -> ProprioState:
-    """The same joint state on a base that is moving. Body frame, m/s and rad/s.
-
-    `PROPRIOCEPTIVE` is stated rather than defaulted (issue #156): these tests
-    model a base with wheel encoders, and the soundness argument they hold up is
-    about the geometry, which is identical whichever provenance the rates carry.
-    """
+    """The same joint state on a base that is moving. Body frame, m/s and rad/s."""
     return dataclasses.replace(
         state,
         base_vel=BaseVelocity(
@@ -492,24 +382,7 @@ def _swept_body(
     limits: Limits = LIMITS,
     base_control=None,
 ) -> Polygon:
-    """The body swept by one control law, integrated exactly as the model is.
-
-    The integrator is `compute_envelope`'s, restated here on purpose: the outer
-    set is a claim about the trajectories this project's model can produce, and a
-    test that generated them some other way would be checking a different claim.
-    `control(t)` returns the acceleration in force at `t`, so a control that
-    switches sign inside the horizon — which no constant acceleration is — is
-    expressible.
-
-    `base_control(t)` returns `(ax, ay, alpha)` — a **body-frame** translational
-    acceleration and a yaw acceleration — and drives the vehicle the arm is
-    bolted to (issue #163). It is integrated on the same midpoint rule as the
-    joints, for the same reason: that rule is what
-    `reg.envelope._displacement_bound`'s `substep_dt` term exists to cover, so a
-    test that advanced the base on its pre-step velocity would be probing a
-    trajectory the bound does not claim to hold for. `None` is a bolted-down
-    base, which is what every test before issue #163 assumed without saying so.
-    """
+    """The body swept by one control law, integrated exactly as the model is."""
     qd_max = np.asarray(limits.qd_max, dtype=float)
     q = np.asarray(state.q, dtype=float).copy()
     qd = np.asarray(state.qd, dtype=float).copy()
@@ -544,8 +417,6 @@ def _swept_body(
 
         if base_control is not None:
             ax, ay, alpha = base_control(t)
-            # Yaw first, on the mid-step rate, then the heading it produces is
-            # what the body-frame velocity is resolved through.
             omega_mid = float(
                 np.clip(omega + 0.5 * alpha * step, -limits.base_omega_max, limits.base_omega_max)
             )
@@ -553,9 +424,6 @@ def _swept_body(
             omega = float(
                 np.clip(omega + alpha * step, -limits.base_omega_max, limits.base_omega_max)
             )
-            # The translational velocity is a magnitude bound, so it is the
-            # *norm* that is clipped and not the components — `base_v_max` caps
-            # `hypot(vx, vy)` (reg.types.Limits).
             mid_x, mid_y = vx + 0.5 * ax * step, vy + 0.5 * ay * step
             mid_x, mid_y = _clip_norm(mid_x, mid_y, limits.base_v_max)
             x += (mid_x * math.cos(theta) - mid_y * math.sin(theta)) * step
@@ -576,15 +444,7 @@ def _clip_norm(x: float, y: float, cap: float) -> tuple[float, float]:
 
 
 def _bang_bang_base_controls(seed: int, n: int, limits: Limits = MOBILE_LIMITS):
-    """Saturated base accelerations with a fixed direction and a yaw sign.
-
-    The extremal controls for the vehicle, matching `_bang_bang_controls` for
-    the joints: a translational acceleration at `base_a_max` in a drawn
-    direction and a yaw acceleration at `±base_alpha_max`. Held constant through
-    the horizon rather than switched, because for the base the furthest points
-    are reached by driving straight and the bound is a magnitude bound in any
-    case — a switching base travels strictly less far.
-    """
+    """Saturated base accelerations with a fixed direction and a yaw sign."""
     rng = np.random.default_rng(seed)
     for _ in range(n):
         heading = float(rng.uniform(0.0, 2.0 * math.pi))
@@ -600,14 +460,7 @@ def _bang_bang_base_controls(seed: int, n: int, limits: Limits = MOBILE_LIMITS):
 
 
 def _bang_bang_controls(horizon: float, seed: int, n: int):
-    """Controls saturated at `±qdd_max` throughout, with switching times drawn.
-
-    Bang-bang is the extremal case for a double integrator: the configurations
-    furthest from the start are reached by controls that are always saturated,
-    and the ones that get *around* an obstacle in configuration space are the
-    ones that switch. Both are here; the zero-switch members are the corner
-    controls `compute_envelope` samples.
-    """
+    """Controls saturated at `±qdd_max` throughout, with switching times drawn."""
     rng = np.random.default_rng(seed)
     for _ in range(n):
         n_switch = int(rng.integers(0, 4))
@@ -622,24 +475,7 @@ def _bang_bang_controls(horizon: float, seed: int, n: int):
 
 @pytest.mark.parametrize("horizon", (0.05, 0.2, 0.5))
 def test_no_bang_bang_trajectory_escapes_the_outer_envelope(horizon: float) -> None:
-    """**The criterion that matters.** Everything else in this section is plumbing.
-
-    If a reachable body can lie outside this region then the region is not an
-    outer bound, `envelope_overclaim` can VETO a declaration the robot could have
-    honoured, and the whole point of computing it is gone. Asserted as *exact*
-    containment rather than within a tolerance: the construction is
-    circumscribed at every step precisely so that no tolerance is needed here.
-
-    **The base is driven too since issue #163, and since issue #164 this test is
-    load-bearing rather than merely good.** `reg.enforce.computed_bound` is
-    finite only because the base is bolted down (docs/mobile-base.md §1), so it
-    now refuses a `Limits` whose base bounds are nonzero and
-    `reg.enforce.horizon_bound` rests on the outer envelope alone for that
-    robot: the workspace disc is no longer available as a floor, and this test
-    is the *only* thing holding every mobile VETO up. The mobile half runs the
-    same joint-space bang-bang controls with the vehicle saturating its own
-    translational and yaw accelerations underneath them.
-    """
+    """**The criterion that matters.** Everything else in this section is plumbing."""
     for seed, state in enumerate(SOUNDNESS_STATES):
         outer = outer_envelope(state, LIMITS, horizon, ORIGIN_FRAME)
         for control in _bang_bang_controls(horizon, seed=seed, n=12):
@@ -657,19 +493,7 @@ def test_no_bang_bang_trajectory_escapes_the_outer_envelope(horizon: float) -> N
 def test_no_bang_bang_trajectory_escapes_the_outer_envelope_with_a_driven_base(
     horizon: float,
 ) -> None:
-    """The same criterion for a robot that drives (issue #163).
-
-    Joints saturated by `_bang_bang_controls` *and* the vehicle saturating
-    `base_a_max` in a drawn direction and `±base_alpha_max` in yaw, integrated
-    on the same midpoint rule the bound's `substep_dt` term is derived for. The
-    base starts at a range of velocities including the speed bound itself, so
-    the `min(|v0| + a*s, v_max)` cap in `base_motion_bounds` is exercised rather
-    than assumed.
-
-    A failure here means the Minkowski sum does not cover the vehicle — which is
-    the same silent unsoundness `outer_envelope`'s block comment names, one level
-    up: the region would still look exactly like a sound outer bound.
-    """
+    """The same criterion for a robot that drives (issue #163)."""
     starts = ((0.0, 0.0, 0.0), (0.8, 0.0, 1.2), (-0.4, 0.3, -0.5), (0.0, 0.0, 1.2))
     for seed, state in enumerate(SOUNDNESS_STATES):
         for vx, vy, omega in starts:
@@ -692,13 +516,7 @@ def test_no_bang_bang_trajectory_escapes_the_outer_envelope_with_a_driven_base(
 
 
 def test_a_shrunk_outer_bound_does_not_survive_the_soundness_test() -> None:
-    """The negative. A test that only ever passes proves nothing about the bound.
-
-    Erodes the outer envelope by a millimetre — far less than the slack the
-    construction carries — and asserts that some bang-bang trajectory then
-    escapes it. If this fails, the test above is not measuring containment and
-    would go on passing for a bound with a hole in it.
-    """
+    """The negative. A test that only ever passes proves nothing about the bound."""
     horizon = 0.2
     state = SOUNDNESS_STATES[2]
     shrunk = outer_envelope(state, LIMITS, horizon, ORIGIN_FRAME).buffer(-0.001)
@@ -714,20 +532,9 @@ def test_a_shrunk_outer_bound_does_not_survive_the_soundness_test() -> None:
 
 
 def test_an_outer_bound_that_forgot_the_base_does_not_survive_the_mobile_test() -> None:
-    """The negative for the mobile half, and it is the one that would have shipped.
-
-    The failure this guards is not a subtly eroded polygon — it is the obvious
-    one: computing the arm's outer set and never reading the base's bounds at
-    all, which is exactly what this module did before issue #163 and which
-    produces a perfectly valid-looking region. Fed the *fixed-base* bound and a
-    driven base, some trajectory must escape. If none does, the mobile test
-    above would go on passing for a construction that ignores the vehicle.
-    """
+    """The negative for the mobile half, and it is the one that would have shipped."""
     horizon = 0.2
     state = _mobile(SOUNDNESS_STATES[2], 0.8, 0.0, 0.0)
-    # The arm-only bound is computed from the arm-only `Limits`, and therefore
-    # from a state that records no base velocity — a driving state is refused
-    # against zero bounds, which is a separate and correct refusal.
     arm_only = outer_envelope(SOUNDNESS_STATES[2], LIMITS, horizon, ORIGIN_FRAME)
     escaped = any(
         not _swept_body(state, control, horizon, MOBILE_LIMITS, base_control)
@@ -746,13 +553,7 @@ def test_an_outer_bound_that_forgot_the_base_does_not_survive_the_mobile_test() 
 
 
 def test_the_sampled_envelope_is_inside_the_outer_one() -> None:
-    """The two-sided bracket: inner ⊆ true reachable set ⊆ outer.
-
-    The inner set is what the evidence graph records and the outer one is what
-    enforcement checks against, so this is the relationship that makes reporting
-    both of them an *answer* — "how good is the sampled envelope" — rather than
-    two unrelated numbers.
-    """
+    """The two-sided bracket: inner ⊆ true reachable set ⊆ outer."""
     for state in SOUNDNESS_STATES:
         inner = compute_envelope(state, LIMITS, horizon=0.2, n_samples=N, seed=0)
         outer = outer_envelope(state, LIMITS, 0.2, ORIGIN_FRAME)
@@ -764,23 +565,7 @@ def test_the_sampled_envelope_is_inside_the_outer_one() -> None:
 
 
 def test_the_outer_envelope_never_exceeds_the_workspace_disc() -> None:
-    """It is floored by the bound it tightens, so it can never be the worse one.
-
-    **For a base that cannot move**, which `LIMITS` is and every fixture here is.
-    A driven base carries the disc with it — `outer_envelope` adds the vehicle's
-    translation to the disc's radius (issue #163) — and there is then no
-    `computed_bound` to compare against at all, because it refuses (issue #164).
-    So this is a fixed-base property asserted on a fixed-base robot, and the
-    arithmetic below is spelled out rather than called through `computed_bound`
-    for exactly that reason.
-
-    Up to the rendering: the region is intersected with a *polygon* that
-    circumscribes the disc, and a circumscribed polygon exceeds its circle by
-    `1 / cos(pi / (4 * quad_segs)) - 1`, well under a tenth of a millimetre at
-    the resolution used. `reg.enforce.horizon_bound` takes the exact minimum
-    with `computed_bound` on top of this for such a robot, so no check ever sees
-    even that much.
-    """
+    """It is floored by the bound it tightens, so it can never be the worse one."""
     disc = float(np.sum(LIMITS.link_lengths) + LIMITS.link_radius)
     for state in SOUNDNESS_STATES:
         for horizon in (0.05, 0.5, 5.0):
@@ -795,14 +580,7 @@ def test_the_outer_envelope_never_exceeds_the_workspace_disc() -> None:
 
 
 def test_a_folded_arm_is_bounded_well_inside_the_workspace_disc() -> None:
-    """The whole point: the bound has the state and the horizon in it.
-
-    A workspace disc is the same scalar at every frame of every run, which is
-    why `envelope_overclaim` could only ever fire on a declaration exceeding the
-    entire workspace (issue #82). This asserts the gap is genuinely closed for a
-    pose the arm cannot straighten out of in time — not merely that the number
-    is different.
-    """
+    """The whole point: the bound has the state and the horizon in it."""
     disc = float(np.sum(LIMITS.link_lengths) + LIMITS.link_radius)
     folded = ProprioState(t=0.0, q=np.array([0.0, 2.6]), qd=np.array([0.0, 0.0]), base_vel=None)
     radius = outer_radius(outer_envelope(folded, LIMITS, 0.5, ORIGIN_FRAME), ORIGIN_FRAME)
@@ -813,16 +591,7 @@ def test_a_folded_arm_is_bounded_well_inside_the_workspace_disc() -> None:
 
 
 def test_the_outer_envelope_is_monotone_in_the_horizon() -> None:
-    """More time cannot mean less reach. A shrinking bound is losing geometry.
-
-    Asserted on area and radius rather than as set containment, and the
-    difference is worth stating: the ancestor grid's resolution is derived from
-    the *width of the joint box*, so two horizons are covered at two
-    resolutions and their polygons are not nested even though the reachable sets
-    they bound are. Each is separately sound — that is what the bang-bang test
-    above establishes — and a bound that got *smaller* with more time would mean
-    the construction was losing geometry, which is what this catches.
-    """
+    """More time cannot mean less reach. A shrinking bound is losing geometry."""
     for state in SOUNDNESS_STATES:
         regions = [
             outer_envelope(state, LIMITS, h, ORIGIN_FRAME)
@@ -843,12 +612,7 @@ def test_the_outer_envelope_is_deterministic_and_unseeded() -> None:
 
 
 def test_the_reachable_joint_box_contains_every_trajectory_it_bounds() -> None:
-    """Step 1 of the construction, checked on its own.
-
-    Everything the outer set claims rests on this box, so it is asserted
-    directly rather than only through the geometry it produces — a box that was
-    too small would still yield a plausible-looking polygon.
-    """
+    """Step 1 of the construction, checked on its own."""
     horizon = 0.2
     for state in SOUNDNESS_STATES:
         lo, hi = reachable_joint_box(state, LIMITS, horizon)
@@ -897,14 +661,7 @@ def test_an_outer_horizon_that_is_none_is_refused() -> None:
 
 
 def test_a_state_outside_its_own_limits_is_refused_by_the_outer_set() -> None:
-    """The displacement bound assumes `|qd| <= qd_max`; without it, it is too small.
-
-    This is the one refusal in this section that is about soundness rather than
-    hygiene. Integrating `min(|qd0| + qdd*s, qd_max)` from a state that already
-    exceeds `qd_max` under-counts the displacement, so the box — and every
-    polygon built on it — would come out too small, in the direction that clears
-    declarations it should refuse.
-    """
+    """The displacement bound assumes `|qd| <= qd_max`; without it, it is too small."""
     too_fast = ProprioState(t=0.0, q=np.array([0.2, 0.4]), qd=np.array([9.0, 0.0]), base_vel=None)
     with pytest.raises(ValueError, match="qd_max"):
         outer_envelope(too_fast, LIMITS, 0.2, ORIGIN_FRAME)
@@ -913,11 +670,7 @@ def test_a_state_outside_its_own_limits_is_refused_by_the_outer_set() -> None:
 
 
 def test_an_ancestor_grid_too_large_to_evaluate_is_refused() -> None:
-    """A resource guard that refuses rather than silently sampling coarser.
-
-    A coarser grid under a dilation sized for a finer one is an unsound bound
-    wearing a sound one's shape, so the guard must not degrade into one.
-    """
+    """A resource guard that refuses rather than silently sampling coarser."""
     many = 8
     long_arm = Limits(
         q_min=np.full(many, -np.pi),
@@ -950,82 +703,21 @@ def test_outer_radius_is_the_furthest_vertex() -> None:
     assert outer_radius(square, ORIGIN_FRAME) == pytest.approx(5.0)
 
 
-# --------------------------------------------------------------------------
-# The base frame the outer set is measured from (issue #162)
-#
-# `outer_envelope` and `outer_radius` took the base from an implicit origin
-# until this change: `Point(0.0, 0.0)` for the disc the set is intersected with,
-# and `hypot(x, y)` for the radius. Both now take a `BaseFrame` and nothing in
-# this repository has become mobile — every caller passes `ORIGIN_FRAME`.
-#
-# That makes this a refactor, and a refactor is only one if the numbers do not
-# move. The table below is the pin, and the two tests after it are what stop the
-# argument from being a rename: a required argument that is *ignored* passes
-# every test a refactor would otherwise ship with.
-# --------------------------------------------------------------------------
-
-#: The demo world's limits, imported rather than restated for this section only.
-#: Everything above deliberately uses the local `LIMITS` so that a change to the
-#: fixture cannot look like an envelope regression. Here the coupling is the
-#: point: this section asserts that *the published figures did not move*, and
-#: the published figures are computed from these numbers. If the demo world's
-#: limits change, this table is stale and must fail rather than quietly track it.
 from reg.world import LIMITS as DEMO_LIMITS  # noqa: E402
 
-# AND THE TABLE IS PLATFORM-BOUND (issue #175)
-# --------------------------------------------
-# Sixty-four bits is a claim about a machine, not about arithmetic. The values
-# below come out of GEOS through `sin`/`cos`, and neither the platform's libm
-# nor a GEOS build is pinned by IEEE-754. So this table held on the platform it
-# was captured on and failed by a last bit on arm64 Darwin, which made the whole
-# suite red on a developer machine — and an exactness test that fails for a
-# reason that looks incidental is the one most likely to be waved away.
-#
-# The answer is not a tolerance (`assert_allclose` passes the broken version
-# this table exists to catch), not deleting the table, and not a bare `skipif`
-# that leaves the reader to guess why. It is the repository's third state: off
-# the capture platform this is a stated COULD-NOT-EVALUATE, warned so it is
-# audible in the default `-q` output and skipped so it never reads as a pass.
-# The negatives below are deliberately *not* guarded — see
-# `test_the_moved_base_negative_is_not_gated_by_the_platform_guard`.
-# `docs/limitations.md` §1 carries the same axis one level up, beside the
-# shapely-version dependence it already records, where it is about what an
-# artifact may claim rather than about this file.
-#
-# The hazard this leaves is worth naming: if CI ever moved to another
-# architecture, the table would stop being evaluated on every push. That is
-# visible rather than silent — the COULD-NOT-EVALUATE appears in the run's own
-# output — and the response is to recapture the table there, as a second table
-# with its own capture record, not to widen the constant below.
 
-#: The platform the table below was captured on: `(platform.machine(),
-#: platform.system())`. Recorded rather than assumed so that the next person to
-#: see a divergence can tell *wrong platform* from *the geometry moved* — those
-#: need opposite responses, and without this constant they are the same red
-#: line. CI runs on this platform, so the exactness is checked on every push.
 BIT_IDENTITY_CAPTURE_PLATFORM = ("x86_64", "Linux")
 
 
 class BitIdentityNotEvaluated(UserWarning):
-    """A could-not-evaluate that has to be heard.
-
-    `pytest.skip` alone is silent under `-q`: the reader sees an `s` and no
-    reason, which is the *bare skipif* the issue rules out. A warning is
-    printed in the summary by default, so the platform question is stated in
-    the output of the run that could not answer it.
-    """
+    """A could-not-evaluate that has to be heard."""
 
 
 def bit_identity_could_not_evaluate(
     here: tuple[str, str],
     capture: tuple[str, str] = BIT_IDENTITY_CAPTURE_PLATFORM,
 ) -> str | None:
-    """`None` if `here` may evaluate the table; the reason it cannot otherwise.
-
-    Split out from the guard so the decision is testable without a machine of
-    each architecture: the tests below feed it both answers and check that the
-    reason names both platforms and does not claim the table passed.
-    """
+    """`None` if `here` may evaluate the table; the reason it cannot otherwise."""
     if here == capture:
         return None
     return (
@@ -1041,14 +733,7 @@ def bit_identity_could_not_evaluate(
 
 
 def require_the_capture_platform() -> None:
-    """Guard for the table's tests only. **Never for their negatives.**
-
-    A mechanism that turned a real divergence into a could-not-evaluate would
-    be worse than the red suite it replaces, so the moved-base negatives below
-    do not call this and
-    `test_the_moved_base_negative_is_not_gated_by_the_platform_guard` holds
-    them to it.
-    """
+    """Guard for the table's tests only. **Never for their negatives.**"""
     reason = bit_identity_could_not_evaluate(
         (platform.machine(), platform.system())
     )
@@ -1058,14 +743,6 @@ def require_the_capture_platform() -> None:
     pytest.skip(reason)
 
 
-#: `(q, qd, horizon, outer_radius, area)` — every value a `float.hex()` string,
-#: computed on the commit *before* the base became an argument, with
-#: `substep_dt` left at `SUBSTEP_DT`. Hex float literals rather than decimals
-#: because the claim is bit-identity: a table compared with a tolerance agrees
-#: with anything, and re-running the new code to regenerate this would make it
-#: agree with whatever the code does. `outer_radius` and `area` are the two
-#: scalars `reg.graph` retains per frame (issue #82), so between them they are
-#: what any artifact built from this function would show.
 DEMO_WORLD_OUTER_BEFORE = (
     (
         ("0x0.0p+0", "0x0.0p+0"),
@@ -1124,28 +801,7 @@ def test_the_outer_set_at_the_origin_is_bit_identical_to_before_the_base_moved(
     radius_hex: str,
     area_hex: str,
 ) -> None:
-    """No published figure moves, checked at the source of the ones that could.
-
-    Every `outer_area_m2` and `outer_radius_m` in every artifact, and the bound
-    `reg.enforce.horizon_bound` VETOes on, are these two numbers. "Did not
-    change" has to mean the bytes: a one-ulp drift in the intersected disc would
-    move an area in its last digit and nothing else here would say so.
-
-    **This table now pins two changes, not one.** Issue #162 made the base an
-    argument; issue #163 put the vehicle's own motion into the set. The demo
-    world states `base_v_max = base_a_max = base_omega_max = base_alpha_max =
-    0.0`, so `reg.envelope.base_motion_bounds` returns `(0.0, 0.0)` and both new
-    terms are skipped rather than applied as zero — which is the difference
-    between these hex digits holding and drifting, because `buffer(0.0)` re-nodes
-    a ring in GEOS and does not return it unchanged. That makes this table the
-    regression guard for the whole mobile tier, and it is why it is checked with
-    `.hex()` rather than with `pytest.approx`.
-
-    Bit-identity is claimed **on the capture platform**; elsewhere this is a
-    could-not-evaluate rather than a pass or a failure (issue #175). The
-    negatives below are not guarded, because a real divergence must stay red
-    everywhere.
-    """
+    """No published figure moves, checked at the source of the ones that could."""
     require_the_capture_platform()
 
     state = _state_from_hex(q_hex, qd_hex)
@@ -1169,15 +825,7 @@ def test_the_outer_set_at_the_origin_is_bit_identical_to_before_the_base_moved(
 
 
 def test_a_base_a_millimetre_away_moves_the_outer_set_by_exactly_that_much() -> None:
-    """**THE NEGATIVE for the table above**, and the point of issue #162.
-
-    A required argument that is accepted and then ignored passes the bit-identity
-    table, passes every existing test, and leaves the change a rename across nine
-    files. So the argument is fed a base one millimetre from the origin — small
-    enough that a tolerance-based check would wave it through — and the returned
-    region is required to be the origin region *translated by exactly that*:
-    different from it, and identical to it once translated back.
-    """
+    """**THE NEGATIVE for the table above**, and the point of issue #162."""
     from shapely.affinity import translate
 
     state = _state_from_hex(*DEMO_WORLD_OUTER_BEFORE[1][:2])
@@ -1199,17 +847,7 @@ def test_a_base_a_millimetre_away_moves_the_outer_set_by_exactly_that_much() -> 
 
 
 def test_the_radius_is_measured_from_the_base_it_is_given() -> None:
-    """The same negative for `outer_radius`, which has its own origin to lose.
-
-    Two halves, and both are needed. *Exact*: a 3-4-5 square is 5 m from the
-    origin, and a base a millimetre away **along that diagonal** puts it at
-    exactly 5.001 m — a golden value that is exact arithmetic rather than a
-    rounded observation. *Consistent*: the outer set of a base-frame arm is the
-    same region rigidly moved, so its radius about its own base is unchanged,
-    while its radius about the origin is not. A `base` ignored here fails the
-    first; a `base` honoured in `outer_envelope` and dropped in `outer_radius`
-    fails the second, and that pair is the live failure mode.
-    """
+    """The same negative for `outer_radius`, which has its own origin to lose."""
     square = Polygon([(0, 0), (3, 0), (3, 4), (0, 4)])
     # (-0.0006, -0.0008) is 1 mm from the origin, directly away from (3, 4).
     assert outer_radius(
@@ -1230,21 +868,7 @@ def test_the_radius_is_measured_from_the_base_it_is_given() -> None:
 
 
 def test_the_moved_base_negative_is_not_gated_by_the_platform_guard() -> None:
-    """**THE NEGATIVE FOR THE GUARD.** Could-not-evaluate must not swallow it.
-
-    The guard exists so that a last-bit difference between architectures stops
-    reading as a defect. The failure mode it introduces is the opposite one: a
-    mechanism that also turned a *real* divergence into a could-not-evaluate
-    would be worse than the red suite it replaces, because the table would then
-    be unable to fail anywhere but on one machine.
-
-    Two halves. *Structural*: the two moved-base negatives above do not call the
-    guard, asserted against their source, so no platform can skip them.
-    *Numeric*: the same comparison the table uses, fed a base one millimetre
-    away, disagrees by more than a billion ulps on every row — six orders of
-    magnitude past anything a differing libm or GEOS build could contribute — so
-    the disagreement is a property of the geometry and not of this machine.
-    """
+    """**THE NEGATIVE FOR THE GUARD.** Could-not-evaluate must not swallow it."""
     for negative in (
         test_a_base_a_millimetre_away_moves_the_outer_set_by_exactly_that_much,
         test_the_radius_is_measured_from_the_base_it_is_given,
@@ -1279,12 +903,7 @@ def test_the_moved_base_negative_is_not_gated_by_the_platform_guard() -> None:
 def test_the_platform_guard_reports_could_not_evaluate_off_the_capture_platform() -> (
     None
 ):
-    """The reason has to say enough to act on: which platform, and what is not claimed.
-
-    A skip whose reason is "wrong platform" sends the reader to the source to
-    find out which platform, and a skip that reads like a pass is the outcome
-    issue #175 rules out. So the text is asserted, not just the verdict.
-    """
+    """The reason has to say enough to act on: which platform, and what is not claimed."""
     reason = bit_identity_could_not_evaluate(("arm64", "Darwin"))
 
     assert reason is not None
@@ -1296,14 +915,7 @@ def test_the_platform_guard_reports_could_not_evaluate_off_the_capture_platform(
 
 
 def test_the_platform_guard_evaluates_the_table_on_the_capture_platform() -> None:
-    """**The other half of the negative**: the guard must not skip everywhere.
-
-    A guard that always returned a reason would make the table unfalsifiable
-    while looking careful — CI would go green on an outer set that moved. It
-    also has to be strict about *which* platform: same architecture on a
-    different OS is a different libm and a different GEOS build, so that is a
-    could-not-evaluate too.
-    """
+    """**The other half of the negative**: the guard must not skip everywhere."""
     assert bit_identity_could_not_evaluate(BIT_IDENTITY_CAPTURE_PLATFORM) is None
     assert bit_identity_could_not_evaluate(("x86_64", "Windows")) is not None
     assert bit_identity_could_not_evaluate(("aarch64", "Linux")) is not None
@@ -1312,13 +924,7 @@ def test_the_platform_guard_evaluates_the_table_on_the_capture_platform() -> Non
 def test_the_guard_warns_and_skips_rather_than_passing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The verdict is delivered, not just computed — and it is not silence.
-
-    `pytest.skip` under `-q` prints an `s` and nothing else, which is the bare
-    `skipif` this replaces. The warning is what makes the could-not-evaluate
-    appear in the run's own output, and the skip is what stops the assertions
-    below it from being reached and read as a pass.
-    """
+    """The verdict is delivered, not just computed — and it is not silence."""
     monkeypatch.setattr(platform, "machine", lambda: "arm64")
     monkeypatch.setattr(platform, "system", lambda: "Darwin")
 
@@ -1338,26 +944,7 @@ def test_the_guard_warns_and_skips_rather_than_passing(
 def test_the_outer_set_still_contains_the_body_at_a_base_away_from_the_origin(
     base: BaseFrame,
 ) -> None:
-    """**THE NEGATIVE FOR THE DANGEROUS CASE** — the disc is a subtraction.
-
-    Steps 1-3 of the construction build the set up; step 4 intersects it with a
-    workspace disc, and an intersection can only remove. A disc left centred on
-    the origin while the body is measured from `base` clips away part of the
-    true outer set and returns something that looks exactly like a sound outer
-    bound — clears declarations it should refuse, and nothing downstream can
-    tell (docs/mobile-base.md §1).
-
-    The containment asserted here is the cheapest thing that catches it, and it
-    catches it *as what it is*: the arm's own body at `base` is inside the true
-    reachable set at every horizon by definition, so a piece of it outside the
-    returned region says "this bound is unsound" and not "this bound moved".
-    Leaving the disc at the origin leaves 4-9 cm² of body outside the region at
-    these frames, and further out than the workspace disc it returns nothing at
-    all. The translation test above would also notice a millimetre's worth of
-    clipped rim, but it reports a *displacement*, which is the finding somebody
-    talks themselves past; this one reports the arm being outside its own outer
-    bound, which is not.
-    """
+    """**THE NEGATIVE FOR THE DANGEROUS CASE** — the disc is a subtraction."""
     state = _state_from_hex(*DEMO_WORLD_OUTER_BEFORE[1][:2])
     region = outer_envelope(state, DEMO_LIMITS, 0.2, base)
     body = unary_union(link_polygons(state.q, DEMO_LIMITS, base))
@@ -1369,20 +956,12 @@ def test_the_outer_set_still_contains_the_body_at_a_base_away_from_the_origin(
         "still measured from the origin, and an outer bound with a piece "
         "missing clears what it should refuse."
     )
-    # ...and the set was moved rigidly rather than clipped: a rigid motion
-    # preserves area exactly, a mis-centred intersection removes most of it.
     at_origin = outer_envelope(state, DEMO_LIMITS, 0.2, ORIGIN_FRAME)
     assert region.area == pytest.approx(at_origin.area, rel=1e-5)
 
 
 def test_the_outer_set_refuses_a_base_that_is_not_a_frame() -> None:
-    """No default, and no duck-type either — `reg.kinematics._base_frame`'s rule.
-
-    A three-tuple carries no type and `None` reads as 'unspecified', which is
-    what a required argument exists to make impossible. `reg.types.BasePose` is
-    refused by the test in `tests/test_layer_boundary.py`, where the layer
-    argument for refusing it lives.
-    """
+    """No default, and no duck-type either — `reg.kinematics._base_frame`'s rule."""
     for bad in ((0.0, 0.0, 0.0), [0.0, 0.0, 0.0], None, 0.0):
         with pytest.raises(TypeError, match="BaseFrame"):
             outer_envelope(STATIONARY, LIMITS, 0.2, bad)  # type: ignore[arg-type]
@@ -1398,39 +977,9 @@ def test_the_outer_set_cannot_be_computed_without_a_base() -> None:
         outer_radius(Polygon([(0, 0), (1, 0), (1, 1)]))  # type: ignore[call-arg]
 
 
-# --------------------------------------------------------------------------
-# The base's own motion in the outer set (issue #163)
-#
-# `Limits` has carried `base_v_max`, `base_a_max`, `base_omega_max` and
-# `base_alpha_max` since issue #151 and nothing read them. They are read here
-# now, analytically and composed by Minkowski sum rather than by gridding, and
-# the tests below are in three groups:
-#
-#   * that a base which cannot move changes nothing — the regression guard for
-#     the whole tier, whose sharpest form is
-#     `test_the_outer_set_at_the_origin_is_bit_identical_to_before_the_base_moved`
-#     above, which this section does not duplicate;
-#   * that a base which can move makes the set strictly larger, and larger in
-#     the right place — a point the vehicle can reach and the arm alone cannot;
-#   * the refusals, because `base_vel is None` is a could-not-evaluate and must
-#     never resolve to a base standing still.
-#
-# The soundness of the enlarged set is not asserted here. It is asserted where
-# it belongs, in
-# `test_no_bang_bang_trajectory_escapes_the_outer_envelope_with_a_driven_base`
-# and its negative, against trajectories that actually drive.
-# --------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("horizon", (0.05, 0.2, 0.5, 5.0))
 def test_a_base_that_cannot_move_contributes_exactly_zero(horizon: float) -> None:
-    """`(0.0, 0.0)` to the bit, at every horizon and from every state.
-
-    Not `approx`. The bit-identity of every published outer figure rests on
-    these two numbers being exactly zero so that `outer_envelope` skips both
-    terms; a value that were merely tiny would be applied, and `buffer(1e-18)`
-    is not the identity in GEOS.
-    """
+    """`(0.0, 0.0)` to the bit, at every horizon and from every state."""
     for state in SOUNDNESS_STATES:
         assert base_motion_bounds(state, LIMITS, horizon) == (0.0, 0.0), (
             f"q={state.q}, horizon={horizon}: a base with all four bounds at "
@@ -1439,15 +988,7 @@ def test_a_base_that_cannot_move_contributes_exactly_zero(horizon: float) -> Non
 
 
 def test_a_base_that_cannot_move_needs_no_base_velocity() -> None:
-    """`base_vel=None` is fine for a bolted base and refused for a driven one.
-
-    Both halves matter. Every fixture in this repository records no base
-    velocity (`reg.graph` reconstructs states from `robot_config`, which has no
-    columns for one), so refusing `None` outright would refuse the entire
-    existing corpus. Accepting it for a robot that can drive would read "not
-    recorded" as "standing still", which is the could-not-evaluate resolving to
-    the permissive answer that `AGENTS.md` forbids.
-    """
+    """`base_vel=None` is fine for a bolted base and refused for a driven one."""
     state = SOUNDNESS_STATES[2]
     assert state.base_vel is None
     assert base_motion_bounds(state, LIMITS, 0.2) == (0.0, 0.0)
@@ -1470,37 +1011,21 @@ def test_a_base_that_cannot_move_needs_no_base_velocity() -> None:
 def test_any_one_nonzero_base_bound_is_enough_to_require_a_base_velocity(
     field: str, value: float
 ) -> None:
-    """Each of the four on its own, because "can the base move" is an `any`.
-
-    A robot that can only turn still moves the arm; a robot that can only
-    accelerate from rest still travels. Testing the four together would pass for
-    an implementation that read `base_v_max` and ignored the other three.
-    """
+    """Each of the four on its own, because "can the base move" is an `any`."""
     limits = dataclasses.replace(LIMITS, **{field: value})
     with pytest.raises(ValueError, match="base_vel is None"):
         base_motion_bounds(SOUNDNESS_STATES[0], limits, 0.2)
 
 
 def test_a_base_velocity_outside_its_own_limits_is_refused() -> None:
-    """The same refusal `_check_state_within_limits` makes for a joint.
-
-    The displacement bound integrates `min(|v0| + a*s, v_max)`, which is an
-    upper bound only while `|v0| <= v_max`. A state that violates its own limit
-    would therefore produce a bound that is too *small* — the one direction an
-    outer bound may not be wrong in — so it is a fault in whatever produced the
-    state and is reported as one.
-    """
+    """The same refusal `_check_state_within_limits` makes for a joint."""
     state = SOUNDNESS_STATES[0]
     with pytest.raises(ValueError, match="base_v_max"):
         base_motion_bounds(_mobile(state, 0.9, 0.0, 0.0), MOBILE_LIMITS, 0.2)
-    # The norm, not the components: (0.6, 0.6) is under the bound on each axis
-    # and 0.85 m/s in total. `base_v_max` caps `hypot(vx, vy)`.
     with pytest.raises(ValueError, match="base_v_max"):
         base_motion_bounds(_mobile(state, 0.6, 0.6, 0.0), MOBILE_LIMITS, 0.2)
     with pytest.raises(ValueError, match="base_omega_max"):
         base_motion_bounds(_mobile(state, 0.0, 0.0, -1.3), MOBILE_LIMITS, 0.2)
-    # ...and the ones that are inside it are accepted, so the check above is
-    # discriminating rather than refusing everything.
     assert base_motion_bounds(_mobile(state, 0.6, 0.5, 1.2), MOBILE_LIMITS, 0.2)
 
 
@@ -1518,16 +1043,7 @@ def test_a_non_finite_base_velocity_is_refused_rather_than_propagated() -> None:
 
 
 def test_the_base_bounds_are_the_integral_they_claim_to_be() -> None:
-    """The arithmetic, stated rather than eyeballed off a polygon.
-
-    Two regimes and the boundary between them. While the speed cap is slack the
-    bound is `|v0|*H + a*H^2/2` — with the `substep_dt/2` term
-    `reachable_joint_box` argues for, which is why the comparison carries it
-    explicitly rather than hiding it in a tolerance. Once the cap engages the
-    bound is strictly less than the uncapped parabola, which is the whole reason
-    the cap is in there: without it a 5 s horizon would report a base travelling
-    19 m under a bound of 0.8 m/s.
-    """
+    """The arithmetic, stated rather than eyeballed off a polygon."""
     state = SOUNDNESS_STATES[0]
     v0, h = 0.4, 0.05
     v_max, a_max = MOBILE_LIMITS.base_v_max, MOBILE_LIMITS.base_a_max
@@ -1537,8 +1053,6 @@ def test_the_base_bounds_are_the_integral_they_claim_to_be() -> None:
     d_trans, _ = base_motion_bounds(_mobile(state, v0, 0.0, 0.0), MOBILE_LIMITS, h)
     assert d_trans == pytest.approx(speed * h + 0.5 * a_max * h**2, rel=1e-12)
 
-    # ...and the capped regime, against the parabola it must undercut and the
-    # constant-speed line it must not exceed.
     long_h = 5.0
     capped, _ = base_motion_bounds(
         _mobile(state, v0, 0.0, 0.0), MOBILE_LIMITS, long_h
@@ -1561,13 +1075,7 @@ def test_the_base_bounds_are_monotone_in_the_horizon() -> None:
 
 
 def test_a_driven_base_gives_a_strictly_larger_outer_set() -> None:
-    """**The positive half of the negative the issue asks for.**
-
-    Same arm, same state, same horizon; the only difference is four numbers on
-    `Limits` that were dead until issue #163. The fixed-base set must be a
-    strict subset — contained, and smaller in both area and radius. Anything
-    less means the base bounds are being read and discarded.
-    """
+    """**The positive half of the negative the issue asks for.**"""
     state = SOUNDNESS_STATES[2]
     fixed = outer_envelope(state, LIMITS, 0.2, ORIGIN_FRAME)
     driven = outer_envelope(
@@ -1583,16 +1091,7 @@ def test_a_driven_base_gives_a_strictly_larger_outer_set() -> None:
 
 
 def test_a_point_the_base_can_reach_and_the_arm_cannot_is_inside_the_set() -> None:
-    """The negative the issue names, as a point rather than as an area.
-
-    A larger area is satisfied by a construction that dilates the arm's set by
-    something arbitrary. This asserts the enlargement is in the right *place*
-    and of the right *size*: a point straight ahead of the fully extended arm,
-    further out than the fixed-base workspace disc by most of the base's own
-    travel, is outside the fixed-base set and inside the driven one. And a point
-    beyond even the driven bound is outside both — otherwise this would pass for
-    a set that had simply been made enormous.
-    """
+    """The negative the issue names, as a point rather than as an area."""
     bolted = ProprioState(
         t=0.0, q=np.array([0.0, 0.0]), qd=np.array([0.0, 0.0]), base_vel=None
     )
@@ -1621,14 +1120,7 @@ def test_a_point_the_base_can_reach_and_the_arm_cannot_is_inside_the_set() -> No
 
 
 def test_yaw_alone_enlarges_the_set_without_translating_it() -> None:
-    """The yaw term is separately load-bearing, so it is separately tested.
-
-    A base that can turn but not translate — `base_v_max = base_a_max = 0` —
-    still sweeps the arm through a wider arc. The set must grow, and it must
-    stay inside the *unchanged* workspace disc while doing it: turning on the
-    spot moves nothing further from the base, so a construction that folded the
-    yaw in as a translation would push the rim outside a disc that still holds.
-    """
+    """The yaw term is separately load-bearing, so it is separately tested."""
     state = _mobile(SOUNDNESS_STATES[1], 0.0, 0.0, 1.0)
     turning = dataclasses.replace(
         LIMITS, base_omega_max=1.2, base_alpha_max=2.5
@@ -1647,14 +1139,7 @@ def test_yaw_alone_enlarges_the_set_without_translating_it() -> None:
 
 
 def test_a_yaw_span_past_a_full_turn_is_capped_at_one() -> None:
-    """Exact, not conservative: the geometry depends on the angle modulo 2 pi.
-
-    Two bases that can both spin more than a full turn inside the horizon reach
-    the same set from the same pose, so the polygons must be *identical* and not
-    merely similar. It is also what keeps the ancestor grid finite — without the
-    cap, a fast enough yaw widens the first joint's interval until
-    `MAX_OUTER_GRID_CONFIGS` refuses a bound that is in fact a disc.
-    """
+    """Exact, not conservative: the geometry depends on the angle modulo 2 pi."""
     state_slow = _mobile(SOUNDNESS_STATES[0], 0.0, 0.0, 0.0)
     slow = dataclasses.replace(LIMITS, base_omega_max=8.0, base_alpha_max=40.0)
     fast = dataclasses.replace(LIMITS, base_omega_max=40.0, base_alpha_max=400.0)
@@ -1669,14 +1154,7 @@ def test_a_yaw_span_past_a_full_turn_is_capped_at_one() -> None:
 
 
 def test_the_grid_guard_is_not_raised_for_the_base() -> None:
-    """`MAX_OUTER_GRID_CONFIGS` stays where it was, and still refuses.
-
-    The construction is analytic precisely so that the guard does not have to
-    move (docs/mobile-base.md §3): three more gridded dimensions would trip it on
-    the first frame. Asserted as the constant's value, plus a fast-yawing base
-    at a long horizon evaluating rather than refusing — which is what the 2 pi
-    cap buys.
-    """
+    """`MAX_OUTER_GRID_CONFIGS` stays where it was, and still refuses."""
     assert MAX_OUTER_GRID_CONFIGS == 50_000
     state = _mobile(SOUNDNESS_STATES[0], 0.0, 0.0, 0.0)
     quick = dataclasses.replace(
@@ -1686,14 +1164,7 @@ def test_the_grid_guard_is_not_raised_for_the_base() -> None:
 
 
 def test_the_looseness_a_caller_must_publish_changes_when_the_base_can_drive() -> None:
-    """The caveat is a value, not a docstring — `envelope_layer`'s shape.
-
-    A reader of a mobile artifact taking the outer area for an estimate of where
-    the robot can get is the failure this exists to stop, and it is not stopped
-    by anything written in a docstring they will not open. So the sentence is
-    returned, it differs between the two robots, and the mobile one names the
-    thing that makes it loose.
-    """
+    """The caveat is a value, not a docstring — `envelope_layer`'s shape."""
     fixed = outer_envelope_looseness(LIMITS)
     mobile = outer_envelope_looseness(MOBILE_LIMITS)
 
@@ -1741,14 +1212,7 @@ def test_base_motion_bounds_refuse_a_state_frame_and_a_guessed_horizon() -> None
 
 
 def test_the_outer_set_of_a_driven_base_is_still_a_single_polygon() -> None:
-    """Connectedness survives the Minkowski sum, which is not automatic.
-
-    The union is connected by construction because consecutive links share a
-    joint; dilating a connected set keeps it connected, and intersecting with a
-    disc centred on the base does not cut it because every piece touches the
-    base. A `MultiPolygon` out of here is a could-not-evaluate that
-    `outer_envelope` refuses, and this is the case where it would first show up.
-    """
+    """Connectedness survives the Minkowski sum, which is not automatic."""
     for horizon in (0.05, 0.5, 2.0):
         region = outer_envelope(
             _mobile(SOUNDNESS_STATES[3], 0.4, -0.3, 0.9),

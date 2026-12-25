@@ -1,16 +1,4 @@
-"""Per-epoch key evolution and the v2 chain (issue #315).
-
-The three acceptance criteria, as tests:
-
-(a) A compromised CURRENT epoch key cannot forge a PAST record that still
-    verifies — the forward-security claim itself.
-(b) A v1 (statically signed) artifact verifies unchanged under the new code.
-(c) Predecessor erasure is effective — no epoch key but the current one is
-    recoverable from the signer or the artifact.
-
-Plus the negatives AGENTS.md demands for every new check: each of the four
-new failure kinds is fed the condition it guards against.
-"""
+"""Per-epoch key evolution and the v2 chain (issue #315)."""
 from __future__ import annotations
 
 import hashlib
@@ -57,10 +45,6 @@ from reg.scenarios import SCENARIOS
 from reg.sim import provenance
 from reg.stream import write_frames
 
-#: Epochs small enough that the fixture spans several, large enough that the
-#: epoch structure is exercised rather than degenerate. Production uses
-#: `EPOCH_RECORDS` (1024); the count is a parameter of the signer, not of the
-#: format, so a small one here tests the same machinery.
 TEST_EPOCH_RECORDS = 4
 
 KEYRING = Keyring.from_material(
@@ -92,12 +76,7 @@ def _scenario():
 
 
 def _v2_records(scn, states, epoch_records, keyring=KEYRING):
-    """The record stream, signed under per-epoch keys.
-
-    The producers' own wiring — `emit_declarations` and `Enforcer` — with
-    small-epoch signers, so the fixture spans several epochs per chain. The
-    signers are closed at the end, as `graph.attestation_from_stream` does.
-    """
+    """The record stream, signed under per-epoch keys."""
     policy_key = keyring.key("policy")
     enforcement_key = keyring.key("enforcement")
     policy_signer = EpochSigner(policy_key, epoch_records=epoch_records)
@@ -186,11 +165,6 @@ def _failures(report, kind, state=ChainState.BROKEN):
     ]
 
 
-# --------------------------------------------------------------------------
-# The baseline: a v2 artifact verifies clean.
-# --------------------------------------------------------------------------
-
-
 def test_v2_artifact_verifies_clean(v2) -> None:
     artifact, records, _, _ = v2
     report = verify_chain(store.connect(artifact), KEYRING)
@@ -224,20 +198,8 @@ def test_v2_artifact_states_its_format_and_heads(v2) -> None:
     )
 
 
-# --------------------------------------------------------------------------
-# (a) Forward security: the current key forges nothing past.
-# --------------------------------------------------------------------------
-
-
 def test_a_compromised_current_epoch_key_cannot_forge_a_past_record(v2, tmp_path) -> None:
-    """NEGATIVE. The forward-security claim itself.
-
-    The attacker takes the machine after the build and learns the signer's
-    current key — every epoch key *after* the records. They rewrite an
-    epoch-0 declaration and re-MAC it under the only key they have. The
-    artifact must not verify: the MAC is under the wrong epoch's key, and
-    the epoch's Merkle root still commits to the original bytes.
-    """
+    """NEGATIVE. The forward-security claim itself."""
     artifact, _, policy_signer, _ = v2
     target = store.read_declarations(store.connect(artifact))[3]
     assert int(target.seq) < TEST_EPOCH_RECORDS  # epoch 0, the deep past
@@ -274,18 +236,9 @@ def test_a_compromised_current_epoch_key_cannot_forge_a_past_record(v2, tmp_path
 def test_resigning_under_the_correct_epoch_key_still_breaks_the_checkpoint(
     v2, tmp_path
 ) -> None:
-    """The operator's tool, with the real keyring, on a v2 artifact.
-
-    `tamper --resign` re-signs under the record's *epoch* key (the point of
-    the `tamper` change in this issue): the MAC verifies again, and the
-    tamper is still caught — by the epoch checkpoint, which committed to the
-    original bytes. Hiding the edit from the MAC does not hide it from the
-    epoch.
-    """
+    """The operator's tool, with the real keyring, on a v2 artifact."""
     artifact, _, _, _ = v2
     work = tmp_path / "resigned.sqlite"
-    # Position 10: epoch 2 with TEST_EPOCH_RECORDS=4 — exercises the key
-    # derivation, not just the epoch-0 key that equals the static one.
     tamper(
         artifact,
         work,
@@ -305,21 +258,8 @@ def test_resigning_under_the_correct_epoch_key_still_breaks_the_checkpoint(
     )
 
 
-# --------------------------------------------------------------------------
-# (b) v1 artifacts verify unchanged.
-# --------------------------------------------------------------------------
-
-
 def test_a_v1_artifact_verifies_unchanged(v2, tmp_path) -> None:
-    """Epoch 0's key IS the static key, so epoch-0 records are byte-identical
-    to what the pre-#315 code signed.
-
-    Take the fixture's first epoch of each chain — every remaining MAC is
-    under the epoch-0 (static) key — build it with no epoch heads, and the
-    old walk must verify it exactly as it did before this issue existed.
-    Truncating the tail keeps every `prev_hash` link intact, and `build`
-    writes the FOLLOWS edges for exactly the stream it was handed.
-    """
+    """Epoch 0's key IS the static key, so epoch-0 records are byte-identical"""
     _, records, _, _ = v2
     first_declarations = records.declarations[:TEST_EPOCH_RECORDS]
     first_enforcement = records.enforcement_chain[:TEST_EPOCH_RECORDS]
@@ -344,17 +284,8 @@ def test_a_v1_artifact_verifies_unchanged(v2, tmp_path) -> None:
     )
 
 
-# --------------------------------------------------------------------------
-# (c) Erasure: no predecessor key survives in the signer or the artifact.
-# --------------------------------------------------------------------------
-
-
 def test_erased_predecessors_are_not_recoverable(tmp_path) -> None:
-    """With a random keyring (so the byte scan is meaningful), build a
-    multi-epoch v2 artifact and assert no epoch key but the signers' current
-    one appears in the artifact bytes — and the signers no longer hold the
-    epoch-0 keys either.
-    """
+    """With a random keyring (so the byte scan is meaningful), build a"""
     keyring = Keyring.from_material(
         policy=secrets.token_bytes(32), enforcement=secrets.token_bytes(32)
     )
@@ -377,8 +308,6 @@ def test_erased_predecessors_are_not_recoverable(tmp_path) -> None:
                 f"epoch-{epoch} {role} key material is recoverable from the artifact"
             )
 
-    # And the signers themselves no longer hold the epoch-0 keys: after
-    # close they hold only the next epoch's key.
     assert policy_signer.current_key().material != keyring.key("policy").material
     assert (
         enforcement_signer.current_key().material
@@ -390,16 +319,10 @@ def test_erased_predecessors_are_not_recoverable(tmp_path) -> None:
 
 
 def test_key_commitment_is_not_the_next_epoch_key() -> None:
-    """The domain separation `reg/chain.py` calls load-bearing: plain
-    SHA-256(k) would BE k_{i+1} and publish it inside the checkpoint."""
+    """The domain separation `reg/chain.py` calls load-bearing: plain"""
     key = secrets.token_bytes(32)
     assert key_commitment(key) != epoch_key_material(key, 1)
     assert key_commitment(key) == key_commitment(key)  # deterministic
-
-
-# --------------------------------------------------------------------------
-# Negatives for the four new failure kinds.
-# --------------------------------------------------------------------------
 
 
 def test_epoch_census_catches_a_missing_epoch(v2, tmp_path) -> None:
@@ -437,9 +360,7 @@ def test_epoch_checkpoint_catches_a_forged_checkpoint(v2, tmp_path) -> None:
 def test_v2_without_a_stated_epoch_size_is_could_not_evaluate(
     v2, tmp_path
 ) -> None:
-    """A v2 artifact that does not state its epoch size: the verifier cannot
-    know which key signed which record, so every epoch-dependent check is
-    could-not-evaluate rather than guessed."""
+    """A v2 artifact that does not state its epoch size: the verifier cannot"""
     work = tmp_path / "nosize.sqlite"
     shutil.copy(v2[0], work)
     conn = store.connect(work)
@@ -453,11 +374,7 @@ def test_v2_without_a_stated_epoch_size_is_could_not_evaluate(
 def test_no_key_leaves_the_checkpoint_unevaluated_but_checks_the_rest(
     v2,
 ) -> None:
-    """Without a key the Merkle roots and the head chain still check — they
-    need no secrets. The checkpoint signature is not checked without a key,
-    and no per-epoch failure is reported for that: the v1 `no-key` failure
-    already covers every key-dependent check going unchecked.
-    """
+    """Without a key the Merkle roots and the head chain still check — they"""
     artifact = v2[0]
     report = verify_chain(store.connect(artifact), None)
     assert report.state is ChainState.COULD_NOT_EVALUATE
@@ -466,11 +383,6 @@ def test_no_key_leaves_the_checkpoint_unevaluated_but_checks_the_rest(
     assert not any(k == "epoch-checkpoint" for k, _ in kinds)
     assert not _failures(report, "epoch-merkle", ChainState.BROKEN)
     assert not _failures(report, "epoch-head", ChainState.BROKEN)
-
-
-# --------------------------------------------------------------------------
-# Unit tests for the epoch machinery.
-# --------------------------------------------------------------------------
 
 
 def test_epoch_key_evolution_is_plain_iterated_sha256() -> None:
@@ -508,8 +420,7 @@ def test_checkpoint_bytes_are_deterministic_and_role_epoch_bound() -> None:
 
 
 def test_signer_closes_epochs_at_the_boundary() -> None:
-    """Five records at two per epoch: epochs [0, 1, 2], the last partial,
-    sealed by `close()`. A second `close()` seals nothing."""
+    """Five records at two per epoch: epochs [0, 1, 2], the last partial,"""
     wkb = shapely.wkb.dumps(box(0, 0, 1, 1))
     signer = EpochSigner(POLICY_KEY, epoch_records=2)
     prev = GENESIS_HASH

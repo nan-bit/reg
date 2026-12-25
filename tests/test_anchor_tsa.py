@@ -1,17 +1,4 @@
-"""Tests for reg.anchor_tsa — the RFC 3161 timestamp adapter (issue #316).
-
-**No network in CI.** Every test that touches a TSA uses either the committed
-fixture response (`tests/fixtures/tsa_response.der` — a real openssl-minted
-RFC 3161 token whose messageImprint is SHA-256 over the fixture head below,
-with the fixture CA at `tests/fixtures/tsa_ca.crt`) or a `FakeTsaClient`
-returning those bytes. The one `HttpTsaClient` test only checks its
-constructor refuses a non-https URL — it never sends a request.
-
-The fixture head is `sha256(b"reg-anchor-tsa-fixture-v1")`, and the fixture
-token's messageImprint is `sha256(fixture_head)` — exactly what
-`rfc3161-client`'s request builder produces for `data=head`, which is what the
-committer sends.
-"""
+"""Tests for reg.anchor_tsa — the RFC 3161 timestamp adapter (issue #316)."""
 
 from __future__ import annotations
 
@@ -50,12 +37,7 @@ def _fixture_ca_der() -> bytes:
 
 
 class FakeTsaClient(TsaClient):
-    """A TSA that returns canned bytes and records what it was sent.
-
-    The only thing that may leave the operator boundary is the 32-byte head,
-    so the recording is the assertion surface for that: every digest handed
-    over must be 32 bytes, and the test says which ones it expected.
-    """
+    """A TSA that returns canned bytes and records what it was sent."""
 
     def __init__(self, response: bytes) -> None:
         self._response = response
@@ -96,12 +78,6 @@ def _anchor_one(
     conn.commit()
 
 
-# ---------------------------------------------------------------------------
-# Acceptance criterion: valid token verifies offline; tampered head fails;
-# missing anchor reports cleanly.
-# ---------------------------------------------------------------------------
-
-
 def test_valid_token_verifies_offline(tmp_path: Path) -> None:
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_one(conn, "policy", 0)
@@ -113,8 +89,7 @@ def test_valid_token_verifies_offline(tmp_path: Path) -> None:
 
 
 def test_tampered_head_fails(tmp_path: Path) -> None:
-    """The receipt is the fixture's, but the epoch head is not the fixture's:
-    the token's messageImprint is SHA-256 over a different head — INVALID."""
+    """The receipt is the fixture's, but the epoch head is not the fixture's:"""
     conn = _epoch_db(tmp_path, {("policy", 0): b"\x99" * 32})
     _anchor_one(conn, "policy", 0)
     check = verify_anchors(conn, [_fixture_ca_der()])
@@ -123,8 +98,7 @@ def test_tampered_head_fails(tmp_path: Path) -> None:
 
 
 def test_tampered_receipt_fails(tmp_path: Path) -> None:
-    """A receipt whose bytes were flipped no longer verifies — INVALID, not a
-    shrug. Flipping the last byte breaks the CMS signature."""
+    """A receipt whose bytes were flipped no longer verifies — INVALID, not a"""
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     bad = bytearray(_fixture_response())
     bad[-1] ^= 0xFF
@@ -142,8 +116,7 @@ def test_missing_anchor_reports_cleanly(tmp_path: Path) -> None:
 
 
 def test_epoch_without_receipt_reports_cleanly(tmp_path: Path) -> None:
-    """Two closed epochs, one receipt: the anchored one can be VALID while
-    the bare one is COULD-NOT-EVALUATE — and the overall check is not VALID."""
+    """Two closed epochs, one receipt: the anchored one can be VALID while"""
     conn = _epoch_db(
         tmp_path, {("policy", 0): FIXTURE_HEAD, ("policy", 1): FIXTURE_HEAD}
     )
@@ -156,8 +129,7 @@ def test_epoch_without_receipt_reports_cleanly(tmp_path: Path) -> None:
 
 
 def test_no_roots_offered_is_could_not_evaluate(tmp_path: Path) -> None:
-    """The imprint matches but no trust roots were offered: the signature is
-    unchecked, so the finding is COULD-NOT-EVALUATE — never VALID."""
+    """The imprint matches but no trust roots were offered: the signature is"""
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_one(conn, "policy", 0)
     check = verify_anchors(conn, [])
@@ -166,8 +138,7 @@ def test_no_roots_offered_is_could_not_evaluate(tmp_path: Path) -> None:
 
 
 def test_unparseable_token_is_could_not_evaluate(tmp_path: Path) -> None:
-    """Bytes that are not a TimeStampResp: the artifact may carry a good token
-    this reader cannot read — COULD-NOT-EVALUATE, not INVALID."""
+    """Bytes that are not a TimeStampResp: the artifact may carry a good token"""
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_one(conn, "policy", 0, receipt=b"definitely not DER")
     check = verify_anchors(conn, [_fixture_ca_der()])
@@ -176,8 +147,7 @@ def test_unparseable_token_is_could_not_evaluate(tmp_path: Path) -> None:
 
 
 def test_wrong_root_is_invalid_not_valid(tmp_path: Path) -> None:
-    """A trust root the TSA chain does not lead to: the signature check
-    fails — INVALID. The negative the scheme's honesty depends on."""
+    """A trust root the TSA chain does not lead to: the signature check"""
     import datetime
 
     from cryptography.hazmat.primitives import hashes
@@ -217,14 +187,8 @@ def test_anchor_check_is_not_a_bool(tmp_path: Path) -> None:
         bool(verify_anchors(conn, []))
 
 
-# ---------------------------------------------------------------------------
-# The committer: anchors every epoch head at close, behind the seam.
-# ---------------------------------------------------------------------------
-
-
 def test_committer_anchors_each_epoch_head_at_close(tmp_path: Path) -> None:
-    """Two chains, one epoch each: two TSA exchanges, two receipts, and the
-    only bytes that left the boundary are the two 32-byte heads."""
+    """Two chains, one epoch each: two TSA exchanges, two receipts, and the"""
     conn = _epoch_db(
         tmp_path,
         {("policy", 0): FIXTURE_HEAD, ("enforcement", 0): FIXTURE_HEAD},
@@ -256,8 +220,7 @@ def test_committer_anchors_each_epoch_head_at_close(tmp_path: Path) -> None:
 def test_committer_refuses_a_token_for_a_different_digest(
     tmp_path: Path,
 ) -> None:
-    """The TSA answered, but not for the digest it was sent: the build must
-    not persist that as an anchor."""
+    """The TSA answered, but not for the digest it was sent: the build must"""
     conn = _epoch_db(tmp_path, {("policy", 0): b"\x99" * 32})
     tsa = FakeTsaClient(_fixture_response())
     heads = commit.ChainHeads(
@@ -321,11 +284,6 @@ def test_http_client_rejects_bad_timeout(bad_timeout: object) -> None:
         HttpTsaClient("https://tsa.example.com/tsa", timeout_s=bad_timeout)  # type: ignore[arg-type]
 
 
-# ---------------------------------------------------------------------------
-# Scheme registration and statements.
-# ---------------------------------------------------------------------------
-
-
 def test_scheme_is_registered() -> None:
     assert TSA_SCHEME in commit.SCHEMES
     assert commit.META_COMMITMENT == query._META_COMMITMENT
@@ -343,11 +301,6 @@ def test_tsa_statement_is_a_third_party_timestamp() -> None:
 def test_commitment_statement_refuses_unknown_scheme() -> None:
     with pytest.raises(commit.CommitmentError, match="not one this version implements"):
         commit.commitment_statement("nope-v1", "x")
-
-
-# ---------------------------------------------------------------------------
-# Cold read: anchor status per artifact.
-# ---------------------------------------------------------------------------
 
 
 def test_cold_read_reports_anchored_epochs(tmp_path: Path) -> None:
@@ -376,11 +329,6 @@ def test_cold_read_anchor_row_covers_the_claims_tuple() -> None:
     assert query.CLAIM_ANCHOR in query.COLD_READ_QUESTIONS
 
 
-# ---------------------------------------------------------------------------
-# verify_commitment under the TSA scheme.
-# ---------------------------------------------------------------------------
-
-
 def _witness_meta_for_tsa(
     conn: sqlite3.Connection, heads: commit.ChainHeads
 ) -> None:
@@ -404,9 +352,7 @@ def _witness_meta_for_tsa(
 def test_verify_commitment_tsa_scheme_catches_moved_heads(
     tmp_path: Path,
 ) -> None:
-    """The recorded heads are not what this artifact's records produce
-    (empty tables walk to the genesis hashes): INVALID before any token is
-    looked at — the heads check runs first and needs no key, no roots."""
+    """The recorded heads are not what this artifact's records produce"""
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_one(conn, "policy", 0)
     heads = commit.ChainHeads(

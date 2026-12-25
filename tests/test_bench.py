@@ -1,39 +1,4 @@
-"""The compression benchmark: the arithmetic, the verdicts, and the refusals.
-
-WHY ALMOST NOTHING HERE ASSERTS A LIVE NUMBER
----------------------------------------------
-Claim 1's headline ratio will move with every change to the graph schema, the
-envelope parameters and the raw stream's float precision — that is the point of
-having a benchmark. A test pinned to today's ratio would be a golden value that
-goes red for improvements and green for a benchmark that quietly stopped
-measuring anything.
-
-So the ratios are tested on **hand-worked examples** (issue #15: "ratios are
-computed the stated way — assert on a hand-worked example rather than on the
-live numbers, which will move"), and the live run is tested for *shape*: every
-required column present, every count a count of something, and the same numbers
-twice.
-
-THE TESTS THIS FILE EXISTS FOR
-------------------------------
-`test_the_report_says_so_when_the_artifact_is_larger_than_the_stream` and
-`test_the_cross_check_says_no_when_the_graph_is_perturbed`. A benchmark is a
-check on Claim 1 and a check must be able to fail, so both of its verdicts are
-fed the condition they guard against:
-
-* a result set where the "compressed" artifact is *larger* than the baseline —
-  the report must say Claim 1 is `NOT MET` and say the artifact is larger, not
-  print a small number and move on;
-* an artifact whose separation rows have been perturbed past `DISTANCE_TOL_M` —
-  the cross-check must return `DISAGREE`, and an artifact with no separation
-  rows at all must return `COULD-NOT-EVALUATE` rather than agreeing with an
-  empty result set.
-
-Envelope parameters are deliberately coarse throughout (`_FAST`), for the reason
-`tests/test_graph.py` gives: cost is linear in `n_samples * horizon / substep_dt`
-and nothing here is about envelope fidelity. They are passed explicitly at every
-call so no test depends on a default staying put.
-"""
+"""The compression benchmark: the arithmetic, the verdicts, and the refusals."""
 
 from __future__ import annotations
 
@@ -84,19 +49,14 @@ from reg.scenarios import SCENARIOS, long_run, scenario
 from reg.stream import expected_header
 from reg.tolerances import DISTANCE_TOL_M, quantize_area, simplify_geometry
 
-#: Coarse but legal: 4 samples is exactly the corner count for the two-link demo
-#: arm, so `compute_envelope` accepts it.
 _FAST = {
     "horizon": 0.05,
     "n_samples": 4,
     "envelope_seed": 0,
     "substep_dt": 0.05,
-    # Stated rather than inherited, like the four above: it is a parameter of
-    # the artifact these tests measure, and `run_scenario` has no default for it.
     "occurrence_resolution_s": graph.OCCURRENCE_TIME_RESOLUTION_S,
 }
 
-#: One scenario, the shortest that still has a human moving through the scene.
 SCENARIO = "near_miss"
 
 _RENDER_ARGS = {
@@ -109,11 +69,6 @@ _RENDER_ARGS = {
 }
 
 
-# --------------------------------------------------------------------------
-# Hand-worked arithmetic. Every ratio in the report is one of these three.
-# --------------------------------------------------------------------------
-
-
 def test_compression_ratio_is_baseline_over_artifact() -> None:
     """1 MB of stream into 4 kB of graph is 250x, and nothing else."""
     assert compression_ratio(1_000_000, 4_000) == 250.0
@@ -121,12 +76,7 @@ def test_compression_ratio_is_baseline_over_artifact() -> None:
 
 
 def test_the_three_ratios_are_computed_the_stated_way() -> None:
-    """The headline divides the *gzipped* baseline by the artifact **on disk**.
-
-    Hand-worked so the definition is pinned independently of the live numbers:
-    a 1000-byte stream that gzips to 100, against a 50-byte artifact that gzips
-    to 20.
-    """
+    """The headline divides the *gzipped* baseline by the artifact **on disk**."""
     sizes = Sizes(raw_csv=1000, gzip_csv=100, sqlite=50, gzip_sqlite=20)
     assert sizes.ratio_vs_raw == 20.0  # 1000 / 50
     assert sizes.ratio_vs_gzip_csv == 2.0  # 100 / 50  <- the headline
@@ -134,9 +84,7 @@ def test_the_three_ratios_are_computed_the_stated_way() -> None:
 
 
 def test_the_headline_is_the_most_conservative_of_the_three() -> None:
-    """An invariant, not a value: whenever gzip actually compresses both sides,
-    the headline is the smallest ratio the report carries. This is what stops a
-    later edit from quietly promoting a friendlier number to the headline."""
+    """An invariant, not a value: whenever gzip actually compresses both sides,"""
     sizes = Sizes(raw_csv=999_999, gzip_csv=123_456, sqlite=7_777, gzip_sqlite=2_222)
     assert sizes.ratio_vs_gzip_csv <= sizes.ratio_vs_raw
     assert sizes.ratio_vs_gzip_csv <= sizes.ratio_like_for_like
@@ -155,19 +103,13 @@ def test_an_empty_baseline_is_a_refusal() -> None:
         compression_ratio(0, 1000)
 
 
-# --------------------------------------------------------------------------
-# The projection. It is the part of Claim 1 most easily overstated.
-# --------------------------------------------------------------------------
-
-
 def test_the_projection_is_the_raw_stream_times_the_stated_multiplier() -> None:
     assert sensor_projection_bytes(1000, 100.0) == 100_000
     assert sensor_projection_bytes(1000, 1.0) == 1000
 
 
 def test_a_multiplier_below_one_is_refused() -> None:
-    """A "realistic sensor" stream is richer than a state stream. A multiplier
-    below 1 would shrink the baseline while still being labelled conservative."""
+    """A "realistic sensor" stream is richer than a state stream. A multiplier"""
     with pytest.raises(BenchError, match="multiplier"):
         sensor_projection_bytes(1000, 0.5)
 
@@ -195,11 +137,6 @@ def test_the_report_disowns_the_terabytes_figure_either_way(multiplier) -> None:
     assert "terabytes/day" in report
 
 
-# --------------------------------------------------------------------------
-# The verdicts. Both must be able to say no.
-# --------------------------------------------------------------------------
-
-
 def test_agreement_says_yes_inside_the_tolerance_and_no_outside_it() -> None:
     assert agreement(0.10, 0.105, DISTANCE_TOL_M) == AGREE
     assert agreement(0.10, 0.11, DISTANCE_TOL_M) == AGREE  # exactly at tolerance
@@ -210,8 +147,7 @@ def test_agreement_says_yes_inside_the_tolerance_and_no_outside_it() -> None:
     ("graph_answer", "csv_answer"), [(None, 0.5), (0.5, None), (None, None)]
 )
 def test_a_missing_answer_never_resolves_to_agreement(graph_answer, csv_answer) -> None:
-    """THE THIRD OUTCOME. An absent separation row and a separation of zero are
-    different facts; the first must never read as agreement with the second."""
+    """THE THIRD OUTCOME. An absent separation row and a separation of zero are"""
     assert agreement(graph_answer, csv_answer, DISTANCE_TOL_M) == COULD_NOT_EVALUATE
 
 
@@ -224,12 +160,7 @@ def test_claim_1_has_a_bar_and_it_can_be_missed() -> None:
 
 
 def test_the_report_says_so_when_the_artifact_is_larger_than_the_stream() -> None:
-    """THE NEGATIVE TEST FOR THE HEADLINE.
-
-    Feed the report the condition it exists to detect — an artifact bigger than
-    the baseline it replaced — and assert it says so in words rather than
-    printing 0.02x among nine other columns and leaving the reader to notice.
-    """
+    """THE NEGATIVE TEST FOR THE HEADLINE."""
     fat = _result(sizes=Sizes(raw_csv=20_000, gzip_csv=2_000, sqlite=300_000, gzip_sqlite=100_000))
     report = render([fat], sensor_multiplier=None, **_RENDER_ARGS)
     assert f"**Claim 1: {NOT_MET}.**" in report
@@ -237,8 +168,7 @@ def test_the_report_says_so_when_the_artifact_is_larger_than_the_stream() -> Non
 
 
 def test_the_report_says_claim_1_is_met_when_the_ratio_clears_the_bar() -> None:
-    """And the positive half, so the test above is not passing on a report that
-    says "NOT MET" unconditionally."""
+    """And the positive half, so the test above is not passing on a report that"""
     lean = _result(sizes=Sizes(raw_csv=2_000_000, gzip_csv=200_000, sqlite=1_000, gzip_sqlite=400))
     report = render([lean], sensor_multiplier=None, **_RENDER_ARGS)
     assert f"**Claim 1: {MET}.**" in report
@@ -252,22 +182,14 @@ def test_render_refuses_an_empty_result_set() -> None:
 
 
 def test_timings_that_disagree_across_repeats_are_refused() -> None:
-    """Both query paths are pure functions of a file on disk. A repeat that
-    answers differently means one of them is reading something that is not in
-    the file, and a median of two different answers would hide it."""
+    """Both query paths are pure functions of a file on disk. A repeat that"""
     answers = iter([0.5, 0.5, 0.6])
     with pytest.raises(BenchError, match="repeats"):
         bench._timed(lambda: next(answers), 3, "unit test")
 
 
-# --------------------------------------------------------------------------
-# gzip
-# --------------------------------------------------------------------------
-
-
 def test_gzip_bytes_compresses_and_is_reproducible(tmp_path: Path) -> None:
-    """The baseline has to be measurable twice to the same number, or the ratio
-    it is the numerator of is not reproducible either."""
+    """The baseline has to be measurable twice to the same number, or the ratio"""
     path = tmp_path / "repetitive.csv"
     path.write_text("t,q_0\n" + "0.000000,0.000000\n" * 500, encoding="utf-8")
     first = gzip_bytes(path)
@@ -276,42 +198,25 @@ def test_gzip_bytes_compresses_and_is_reproducible(tmp_path: Path) -> None:
 
 
 def test_gzipping_an_empty_file_is_refused(tmp_path: Path) -> None:
-    """A 20-byte gzip header is not a compressed stream; an empty input file is
-    a step of the pipeline that did not run."""
+    """A 20-byte gzip header is not a compressed stream; an empty input file is"""
     empty = tmp_path / "empty.csv"
     empty.write_bytes(b"")
     with pytest.raises(BenchError, match="empty"):
         gzip_bytes(empty)
 
 
-# --------------------------------------------------------------------------
-# The Layer A / Layer B column split, and the column it has no rule for.
-#
-# `proprioceptive_columns` decides which columns of the raw stream the incumbent
-# comparison is priced over. Before issue #137 its rule was `c == "t" or
-# c.startswith(("q_", "qd_"))` and every other column fell through to Layer B —
-# so there was no header it could refuse, because the fall-through *was* a
-# classification. These tests are in two halves: the split it computes today
-# does not move, and a column it has no rule for is refused by name.
-# --------------------------------------------------------------------------
-
-#: The fixture Claim 1's published figures are priced on: two joints, three
-#: obstacles, 24 columns, five of them proprioceptive.
 PRICED_HEADER = expected_header(2, 3)
 
 
 def test_every_column_of_the_priced_header_is_classifiable() -> None:
-    """The 24 columns of the priced fixture all have a rule, so no published
-    figure moves. If this fails the rule set lost a rule, not the schema."""
+    """The 24 columns of the priced fixture all have a rule, so no published"""
     assert len(PRICED_HEADER) == 24
     for column in PRICED_HEADER:
         assert column_layer(column) in {query.LAYER_A, query.LAYER_B}
 
 
 def test_the_split_is_the_one_the_published_figures_were_measured_over() -> None:
-    """Five proprioceptive columns, 19 Layer B, in header order — the split
-    `docs/sensor-baseline.md` and the README quote. The rule set replaced a
-    predicate; it must not have replaced the answer."""
+    """Five proprioceptive columns, 19 Layer B, in header order — the split"""
     prop = proprioceptive_columns(PRICED_HEADER)
     assert prop == ["t", "q_0", "q_1", "qd_0", "qd_1"]
     assert len([c for c in PRICED_HEADER if c not in prop]) == 19
@@ -323,9 +228,7 @@ def test_the_split_is_the_one_the_published_figures_were_measured_over() -> None
 def test_the_rule_set_covers_the_schema_at_every_shape(
     n_joints: int, n_obstacles: int
 ) -> None:
-    """The rule set is checked against `reg.stream.expected_header` rather than
-    against a copy of it, so a column added to the schema fails here — which is
-    the whole point of the refusal being possible at all."""
+    """The rule set is checked against `reg.stream.expected_header` rather than"""
     header = expected_header(n_joints, n_obstacles)
     prop = proprioceptive_columns(header)
     assert len(prop) == 1 + 2 * n_joints
@@ -333,16 +236,14 @@ def test_the_rule_set_covers_the_schema_at_every_shape(
 
 
 def test_each_column_is_matched_by_exactly_one_rule() -> None:
-    """Two rules matching one column would make the answer depend on their order
-    in the tuple, which is not a property anyone editing the data would check."""
+    """Two rules matching one column would make the answer depend on their order"""
     for column in expected_header(3, 2):
         matched = [rule for rule in COLUMN_RULES if rule.matches(column)]
         assert len(matched) == 1, f"{column!r} matched {len(matched)} rules"
 
 
 def test_every_rule_names_a_layer_and_says_what_the_column_is() -> None:
-    """The rule set is data, so the data has to be well-formed: a rule with an
-    empty `what` is a rule nobody can review."""
+    """The rule set is data, so the data has to be well-formed: a rule with an"""
     assert COLUMN_RULES
     for rule in COLUMN_RULES:
         assert rule.layer in {query.LAYER_A, query.LAYER_B}
@@ -353,17 +254,14 @@ def test_every_rule_names_a_layer_and_says_what_the_column_is() -> None:
 
 
 def test_a_header_with_an_unknown_column_is_refused() -> None:
-    """**The negative test.** A mobile base's pose column is neither `q_` nor
-    `qd_`; under the old predicate it was counted as Layer B, silently moving
-    the split Claim 1's comparison is computed over."""
+    """**The negative test.** A mobile base's pose column is neither `q_` nor"""
     header = ["t", "q_0", "qd_0", "base_x", "human_x", "human_y", "human_vx", "human_vy"]
     with pytest.raises(BenchError, match="base_x"):
         proprioceptive_columns(header)
 
 
 def test_the_refusal_does_not_resolve_to_layer_b() -> None:
-    """The old behaviour is the thing being ruled out, so assert it directly:
-    the unknown column must not come back as a Layer B answer."""
+    """The old behaviour is the thing being ruled out, so assert it directly:"""
     with pytest.raises(BenchError):
         proprioceptive_columns(["t", "odom_theta"])
     with pytest.raises(BenchError, match="odom_theta"):
@@ -371,8 +269,7 @@ def test_the_refusal_does_not_resolve_to_layer_b() -> None:
 
 
 def test_every_unknown_column_is_named_not_only_the_first() -> None:
-    """A schema usually grows by a block. Naming one of five sends whoever is
-    adding the rules round the loop five times."""
+    """A schema usually grows by a block. Naming one of five sends whoever is"""
     with pytest.raises(BenchError) as excinfo:
         proprioceptive_columns(["t", "base_x", "base_y", "base_theta"])
     message = str(excinfo.value)
@@ -381,45 +278,24 @@ def test_every_unknown_column_is_named_not_only_the_first() -> None:
 
 
 def test_a_prefix_of_a_known_column_is_not_absorbed_by_it() -> None:
-    """`q_base` is not a joint angle. The rules are full matches, because a
-    `startswith` rule counts anything beginning `q_` as proprioception — which
-    is the shape of the defect being fixed, one rule further in."""
+    """`q_base` is not a joint angle. The rules are full matches, because a"""
     for column in ("q_base", "qd_base", "q_", "human_z", "obs_0_vx", "tt"):
         with pytest.raises(BenchError, match=re.escape(column)):
             column_layer(column)
 
 
 def test_the_refusal_is_an_exception_and_not_a_sentinel() -> None:
-    """`BenchError` is what the rest of `reg.bench` refuses with. A sentinel
-    return value is a refusal a caller can ignore by accident."""
+    """`BenchError` is what the rest of `reg.bench` refuses with. A sentinel"""
     assert issubclass(BenchError, Exception)
     with pytest.raises(BenchError):
         proprioceptive_columns(["t", "q_0", "unknown_column"])
 
 
-# --- the base, whose two halves are on opposite sides (issue #176) ----------
-#
-# `reg.stream` can now write a robot with a base, as two optional blocks. That
-# is the first schema change to reach this rule set since it was made data, and
-# it is the case the rule set was written for: a mobile base's pose was the
-# worked example in the comment above `COLUMN_RULES`. The tests below are the
-# three things that can go wrong — the split for the priced fixture moves, both
-# halves land on the same side, or a rule written loosely enough to cover the
-# base absorbs the columns the refusal is still supposed to catch.
-
-
-#: The header of a robot with both base blocks. Two joints and three obstacles,
-#: so it differs from `PRICED_HEADER` in exactly the base.
 MOBILE_HEADER = expected_header(2, 3, base_vel=True, base_pose=True)
 
 
 def test_the_priced_fixtures_split_does_not_move_when_the_base_arrives() -> None:
-    """The whole constraint on issue #176, restated where the split is computed.
-
-    Claim 1 is a fixed-arm claim: the base columns are optional and the priced
-    fixture has none, so this must be the same 24 columns and the same five
-    proprioceptive ones it was before the rules gained anything.
-    """
+    """The whole constraint on issue #176, restated where the split is computed."""
     assert len(PRICED_HEADER) == 24
     assert proprioceptive_columns(PRICED_HEADER) == ["t", "q_0", "q_1", "qd_0", "qd_1"]
     assert len([c for c in PRICED_HEADER if c not in proprioceptive_columns(PRICED_HEADER)]) == 19
@@ -427,24 +303,7 @@ def test_the_priced_fixtures_split_does_not_move_when_the_base_arrives() -> None
 
 
 def test_the_base_velocity_is_layer_a_and_the_base_pose_is_layer_b() -> None:
-    """**The classification this issue is about.** The two halves of a base are
-    not the same kind of thing and must not land on the same side.
-
-    A body-frame rate is what a wheel encoder measures — a statement about the
-    machine, naming no map and no frame anybody defined — and it is admitted on
-    exactly the terms `qd` is. A room-frame pose is a statement about the
-    robot's relationship to something outside the robot, so it is Layer B
-    structurally, and its `source` goes with it because both `PoseSource` values
-    are Layer B (`reg.types.PoseSource`; docs/sufficiency.md §5.6).
-
-    `base_vel_source` (issue #156) rides with the rates it describes, and that
-    is what this classifier can honestly say rather than the whole truth: the
-    split here is **per column and static**, so it cannot depend on the value in
-    a cell, and the value in that cell is exactly what says whether the three
-    rates beside it came from a perceiver. docs/limitations.md §11 is the entry;
-    what this test pins is that the column has a rule at all and that the rule
-    does not put it on the pose's side of the line.
-    """
+    """**The classification this issue is about.** The two halves of a base are"""
     for column in ("base_vx", "base_vy", "base_omega", "base_vel_source"):
         assert column_layer(column) == query.LAYER_A, column
     for column in (
@@ -457,8 +316,7 @@ def test_the_base_velocity_is_layer_a_and_the_base_pose_is_layer_b() -> None:
 
 
 def test_a_mobile_header_is_classifiable_and_splits_where_the_types_do() -> None:
-    """Every column of a header the stream can write has a rule, and the Layer A
-    subset is the joints plus the base's body-frame rates — nothing else."""
+    """Every column of a header the stream can write has a rule, and the Layer A"""
     assert proprioceptive_columns(MOBILE_HEADER) == [
         "t", "q_0", "q_1", "qd_0", "qd_1",
         "base_vx", "base_vy", "base_omega", "base_vel_source",
@@ -467,46 +325,29 @@ def test_a_mobile_header_is_classifiable_and_splits_where_the_types_do() -> None
 
 
 def test_each_column_of_a_mobile_header_is_matched_by_exactly_one_rule() -> None:
-    """The same property `test_each_column_is_matched_by_exactly_one_rule` gives
-    the fixed-arm schema. `base_vx` and `base_pose_x` sit one prefix apart, which
-    is exactly where a rule written as `base_.*` would match both and make the
-    layer depend on the order of the tuple."""
+    """The same property `test_each_column_is_matched_by_exactly_one_rule` gives"""
     for column in MOBILE_HEADER:
         matched = [rule for rule in COLUMN_RULES if rule.matches(column)]
         assert len(matched) == 1, f"{column!r} matched {len(matched)} rules"
 
 
 def test_the_base_rules_do_not_absorb_the_columns_that_have_none() -> None:
-    """**The negative that had to survive the addition.**
-
-    `base_x`, `base_y` and `base_theta` are the columns the refusal is driven
-    with above, and they still have no rule. A rule broad enough to cover the
-    real base columns would have swallowed them — and a classifier that can no
-    longer say *this column has no rule* has no could-not-evaluate, which is the
-    whole reason `COLUMN_RULES` is data.
-    """
+    """**The negative that had to survive the addition.**"""
     for column in ("base_x", "base_y", "base_theta", "base", "base_pose",
                    "base_v", "base_pose_source_x", "base_omega_2"):
         with pytest.raises(BenchError, match=re.escape(column)):
             column_layer(column)
 
 
-# --------------------------------------------------------------------------
-# The live run. Shape, not values.
-# --------------------------------------------------------------------------
-
-
 @pytest.fixture(scope="module")
 def live(tmp_path_factory) -> ScenarioResult:
-    """One real scenario, benchmarked end to end. Module-scoped: it simulates,
-    builds a graph and answers a query, and three tests want the same one."""
+    """One real scenario, benchmarked end to end. Module-scoped: it simulates,"""
     work = tmp_path_factory.mktemp("bench-live")
     return run_scenario(SCENARIO, work, seed=0, **_FAST)
 
 
 def test_a_scenario_run_produces_every_required_column(live: ScenarioResult) -> None:
-    """Issue #15's required per-scenario columns, each present and each a
-    measurement of something rather than a placeholder."""
+    """Issue #15's required per-scenario columns, each present and each a"""
     assert live.scenario == SCENARIO
     assert live.frames > 1
 
@@ -520,8 +361,6 @@ def test_a_scenario_run_produces_every_required_column(live: ScenarioResult) -> 
     assert live.sizes.ratio_vs_raw > 0.0
     assert live.sizes.ratio_vs_gzip_csv > 0.0
 
-    # All four edge types and all four node kinds, present even at zero: a
-    # missing key is indistinguishable from "no contact in this run".
     assert set(live.edges) == set(store.EDGE_SPECS)
     assert set(live.nodes) == set(store.NODE_TABLES)
     assert live.total_edges > 0
@@ -531,12 +370,7 @@ def test_a_scenario_run_produces_every_required_column(live: ScenarioResult) -> 
 def test_the_fixed_question_is_answered_from_both_sides_and_they_agree(
     live: ScenarioResult,
 ) -> None:
-    """The compression is only a result if the answer survived it.
-
-    docs/lossiness.md's predicate for query 1: |d_graph - d_csv| <=
-    DISTANCE_TOL_M. Both answers are asserted present first — two `None`s would
-    "agree" in the loosest possible sense and this test would say nothing.
-    """
+    """The compression is only a result if the answer survived it."""
     check = live.check
     assert check.graph_answer is not None
     assert check.csv_answer is not None
@@ -547,9 +381,7 @@ def test_the_fixed_question_is_answered_from_both_sides_and_they_agree(
 
 
 def test_two_runs_agree_on_every_number_except_the_clock(tmp_path: Path) -> None:
-    """Determinism (AGENTS.md rule 2), scoped honestly: the sizes, the row
-    counts and the answers are a function of the seeds; the timings are not, and
-    the report says which is which rather than claiming both."""
+    """Determinism (AGENTS.md rule 2), scoped honestly: the sizes, the row"""
     a = run_scenario(SCENARIO, tmp_path / "a", seed=0, **_FAST)
     b = run_scenario(SCENARIO, tmp_path / "b", seed=0, **_FAST)
 
@@ -563,8 +395,7 @@ def test_two_runs_agree_on_every_number_except_the_clock(tmp_path: Path) -> None
 
 
 def test_a_different_seed_is_a_different_run(tmp_path: Path) -> None:
-    """The seed is reported because it moves the numbers. If it did not,
-    reporting it would be decoration and the determinism claim would be empty."""
+    """The seed is reported because it moves the numbers. If it did not,"""
     a = run_scenario(SCENARIO, tmp_path / "a", seed=0, **_FAST)
     b = run_scenario(SCENARIO, tmp_path / "b", seed=7, **_FAST)
     assert a.check.csv_answer != b.check.csv_answer
@@ -573,26 +404,19 @@ def test_a_different_seed_is_a_different_run(tmp_path: Path) -> None:
 def test_the_report_carries_the_seeds_and_the_envelope_parameters(
     live: ScenarioResult,
 ) -> None:
-    """Issue #15: "the table includes the seed used". Both seeds, in fact — the
-    simulator's and the envelope's — because a run reproduced with the wrong one
-    produces different numbers and no error."""
+    """Issue #15: "the table includes the seed used". Both seeds, in fact — the"""
     report = render([live], sensor_multiplier=None, seed=3, horizon=0.2, n_samples=512,
                     envelope_seed=11, substep_dt=0.02, occurrence_resolution_s=0.25)
     assert "| simulator seed | 3 |" in report
     assert "| envelope seed | 11 |" in report
     assert "| envelope horizon | 0.2 s |" in report
     assert "| envelope samples | 512 |" in report
-    # The occurrence resolution moves the occurrence layer's timestamps and
-    # nothing else, and it is settable, so the header states which one produced
-    # the artifact rather than leaving a reader to assume DSSAD's 1.0 s.
     assert "| occurrence resolution | 0.25 s |" in report
     assert f"| gzip level | {bench.GZIP_COMPRESSLEVEL} |" in report
 
 
 def test_the_reported_repeat_count_is_the_one_the_numbers_were_measured_under() -> None:
-    """`run_scenario` takes the repeat count as an argument, so the header must
-    read it off the results rather than print the module constant — otherwise it
-    states a protocol the table was not measured under."""
+    """`run_scenario` takes the repeat count as an argument, so the header must"""
     five = _result(
         check=SeparationCheck(
             verdict=AGREE,
@@ -622,11 +446,6 @@ def test_the_report_has_a_row_per_scenario_with_every_required_column(
     assert "speedup" in report
 
 
-# --------------------------------------------------------------------------
-# The cross-check, fed what it guards against.
-# --------------------------------------------------------------------------
-
-
 @pytest.fixture()
 def artifact(tmp_path: Path) -> Path:
     """A real evidence graph to perturb."""
@@ -635,10 +454,7 @@ def artifact(tmp_path: Path) -> Path:
 
 
 def test_the_cross_check_says_no_when_the_graph_is_perturbed(artifact: Path) -> None:
-    """THE NEGATIVE TEST. docs/lossiness.md: "feed it a graph with a deliberately
-    perturbed edge — one distance shifted by more than DISTANCE_TOL_M — and
-    assert it reports fail". A harness only ever run against a healthy graph has
-    not been shown able to fail at all."""
+    """THE NEGATIVE TEST. docs/lossiness.md: "feed it a graph with a deliberately"""
     healthy = min_separation_from_graph(artifact)
     assert healthy is not None
 
@@ -658,8 +474,7 @@ def test_the_cross_check_says_no_when_the_graph_is_perturbed(artifact: Path) -> 
 
 
 def test_an_artifact_with_no_separation_rows_could_not_evaluate(artifact: Path) -> None:
-    """Silence is not agreement. An empty result set must not answer 0.0, which
-    reads as contact, nor a large number, which reads as safety."""
+    """Silence is not agreement. An empty result set must not answer 0.0, which"""
     conn = store.connect(artifact)
     try:
         conn.execute("DELETE FROM edge WHERE type = 'SEPARATION'")
@@ -672,14 +487,8 @@ def test_an_artifact_with_no_separation_rows_could_not_evaluate(artifact: Path) 
 
 
 def test_an_entity_that_is_not_in_the_graph_could_not_evaluate(artifact: Path) -> None:
-    """"Absence of an entity from the graph is not evidence of its absence from
-    the room" (docs/lossiness.md, Unanswerable #2)."""
+    """"Absence of an entity from the graph is not evidence of its absence from"""
     assert min_separation_from_graph(artifact, "nobody_by_that_name") is None
-
-
-# --------------------------------------------------------------------------
-# CLI
-# --------------------------------------------------------------------------
 
 
 def test_cli_writes_a_report(tmp_path: Path) -> None:
@@ -703,18 +512,11 @@ def test_cli_writes_a_report(tmp_path: Path) -> None:
     assert code == bench.EXIT_OK
     report = out.read_text(encoding="utf-8")
     assert f"| `{SCENARIO}` |" in report
-    # Nothing that varies between two runs of the same command may be in the
-    # report -- the work directory in particular (reg.sim, rule 2).
     assert str(tmp_path) not in report
 
 
 def test_cli_all_benchmarks_every_scenario(tmp_path: Path, monkeypatch) -> None:
-    """`--all` is the deliverable command, and it must mean *all six*.
-
-    The run itself is stubbed: this is a test about the selection and the
-    report, and an envelope per frame over six scenarios is tens of minutes —
-    the issue's verification command is where the real thing runs.
-    """
+    """`--all` is the deliverable command, and it must mean *all six*."""
     seen: list[str] = []
 
     def fake_run(name, work_dir, **kwargs):
@@ -734,9 +536,7 @@ def test_cli_all_benchmarks_every_scenario(tmp_path: Path, monkeypatch) -> None:
 def test_cli_exits_non_zero_when_a_cross_check_did_not_agree(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """The benchmark is a check, so the shell has to be able to see it fail. A
-    report full of ratios whose answers no longer survive compression is worse
-    than no report: it is a wrong result that looks like a right one."""
+    """The benchmark is a check, so the shell has to be able to see it fail. A"""
     disagreeing = _result(
         check=SeparationCheck(
             verdict=DISAGREE,
@@ -750,8 +550,6 @@ def test_cli_exits_non_zero_when_a_cross_check_did_not_agree(
     monkeypatch.setattr(bench, "run_scenario", lambda name, work_dir, **kw: disagreeing)
     out = tmp_path / "results.md"
     assert bench.main(["--scenario", SCENARIO, "--out", str(out)]) == bench.EXIT_CHECK_FAILED
-    # ...and the report was still written, because the numbers in it are what
-    # someone diagnosing the disagreement needs.
     assert out.exists()
 
 
@@ -766,9 +564,7 @@ def test_cli_exits_non_zero_when_a_cross_check_did_not_agree(
 def test_cli_refuses_an_ambiguous_or_unknown_selection(
     tmp_path: Path, argv: list[str]
 ) -> None:
-    """Defaulting to a scenario, or to all of them, would write a complete and
-    plausible table of a question nobody asked (`reg.sim` makes the same
-    refusal)."""
+    """Defaulting to a scenario, or to all of them, would write a complete and"""
     with pytest.raises(SystemExit) as excinfo:
         bench.main([*argv, "--out", str(tmp_path / "results.md")])
     assert excinfo.value.code == bench.EXIT_USAGE
@@ -778,12 +574,6 @@ def test_cli_requires_an_output_path() -> None:
     with pytest.raises(SystemExit) as excinfo:
         bench.main(["--scenario", SCENARIO])
     assert excinfo.value.code == bench.EXIT_USAGE
-
-
-# --------------------------------------------------------------------------
-# The long-run fixture (issue #30). The scaling table is a table about one
-# fixture, so what that fixture actually does is the first thing to pin down.
-# --------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("frames", [2, 37, 300, 3_000])
@@ -796,9 +586,7 @@ def test_the_long_run_is_the_length_it_was_asked_for(frames: int) -> None:
 
 
 def test_the_long_run_resolves_from_its_own_name() -> None:
-    """A stream records its scenario *name*; `reg.graph` recovers the world from
-    it. A generated name nothing can resolve would make the long run the one
-    stream whose limits and human radius cannot be recovered from the file."""
+    """A stream records its scenario *name*; `reg.graph` recovers the world from"""
     assert scenario("long_run_640").joint_waypoints == long_run(640).joint_waypoints
     with pytest.raises(KeyError, match="unknown scenario"):
         scenario("long_run_")
@@ -809,11 +597,7 @@ def test_the_long_run_resolves_from_its_own_name() -> None:
 def test_a_long_run_stream_can_be_rebuilt_from_its_own_provenance(
     tmp_path: Path,
 ) -> None:
-    """The chain from artifact back to parameters stays closed for a generated
-    fixture. `reg.graph` recovers the robot's limits and the human's radius from
-    the scenario *named in the stream*, and refuses rather than invent them — so
-    a name it could not resolve would make the long run the one stream nobody
-    can rebuild. Cheap envelope parameters: this is about the lookup."""
+    """The chain from artifact back to parameters stays closed for a generated"""
     csv = bench._write_stream(long_run(20), 0, tmp_path / "long.csv")
     code = graph.main(
         [
@@ -827,10 +611,6 @@ def test_a_long_run_stream_can_be_rebuilt_from_its_own_provenance(
             str(_FAST["horizon"]),
             "--substep-dt",
             str(_FAST["substep_dt"]),
-            # Required with no default (issues #83 and #125). This test is
-            # about the scenario lookup, so it declares the same identity and
-            # the same disclosures the benchmark's own builds declare rather
-            # than inventing a second set.
             "--run-start",
             bench.BENCH_IDENTITY.run_start_text,
             "--unit-id",
@@ -851,8 +631,7 @@ def test_a_long_run_stream_can_be_rebuilt_from_its_own_provenance(
 
 @pytest.mark.parametrize("frames", [0, 1, -5])
 def test_a_run_shorter_than_two_frames_is_refused(frames: int) -> None:
-    """`reg.graph` refuses a stream with no frame period; generating one here
-    would just move the failure somewhere it reads as a build error."""
+    """`reg.graph` refuses a stream with no frame period; generating one here"""
     with pytest.raises(ValueError, match="two frames"):
         long_run(frames)
 
@@ -863,16 +642,7 @@ def test_a_non_integer_length_is_refused() -> None:
 
 
 def test_no_two_frames_of_the_long_run_are_identical() -> None:
-    """THE PROPERTY THE FIXTURE EXISTS FOR, and the one issue #30 names as
-    disqualifying: "a path that produces literally identical frames is not [a
-    fixture], because it would compress in a way a real run would not".
-
-    A 3,000-frame run is a minute of robot time, fifteen arm cycles. Without the
-    per-cycle drift every fourth second would repeat exactly, gzip would
-    collapse the baseline and the incremental rule would see one transition set
-    over and over — both sides of the ratio would be measuring the fixture's
-    periodicity rather than the graph.
-    """
+    """THE PROPERTY THE FIXTURE EXISTS FOR, and the one issue #30 names as"""
     frames = tuple(long_run(3_000).states(0))
     signatures = {
         (tuple(f.q), tuple(f.qd), tuple(f.human_pos)) for f in frames
@@ -881,8 +651,7 @@ def test_no_two_frames_of_the_long_run_are_identical() -> None:
 
 
 def test_the_long_run_is_deterministic_in_length_and_seed() -> None:
-    """Same length and seed, same frames; a different seed, a different run.
-    Both halves, because a fixture that ignored the seed would pass the first."""
+    """Same length and seed, same frames; a different seed, a different run."""
     a = tuple(long_run(300).states(0))
     b = tuple(long_run(300).states(0))
     assert [f.human_pos.tolist() for f in a] == [f.human_pos.tolist() for f in b]
@@ -893,17 +662,7 @@ def test_the_long_run_is_deterministic_in_length_and_seed() -> None:
 
 
 def test_a_longer_run_extends_the_shorter_one_rather_than_replacing_it() -> None:
-    """Two rungs of the ladder are one run measured for longer.
-
-    If they were not — if the fixture rescaled itself to the length asked for —
-    the table would compare two different fixtures and call the difference
-    scaling. The knots come off an absolute clock, so they line up.
-
-    Up to the last *full* knot only, and the boundary is the honest part: each
-    run's final knot lands on its own end, so the last segment of the shorter
-    run is that run's own, and the seed's per-knot draws stop lining up there
-    too. Nothing before it moves.
-    """
+    """Two rungs of the ladder are one run measured for longer."""
     short_scn, long_scn = long_run(300), long_run(3_000)
     shared_until = min(
         short_scn.joint_waypoints[-2].t, short_scn.human_waypoints[-2].t
@@ -917,18 +676,7 @@ def test_a_longer_run_extends_the_shorter_one_rather_than_replacing_it() -> None
 
 
 def test_the_person_enters_the_reachable_set_and_is_not_always_inside_it() -> None:
-    """The fixture's own name-claim, checked against the envelope itself.
-
-    `tests/test_scenarios.py` makes the same argument for the six: a fixture
-    whose claim is only in its description drifts until it no longer tests what
-    it says. Both halves are here because only the pair is a claim — a person
-    permanently inside the reachable set and a person never inside it are both
-    degenerate, and each would pass one of these on its own.
-
-    Checked at the closest and furthest frames of a 300-frame run, at the
-    ladder's own sample count. Two envelopes, not three hundred: the distances
-    that pick the frames need no envelope at all.
-    """
+    """The fixture's own name-claim, checked against the envelope itself."""
     scn = long_run(300)
     frames = tuple(scn.states(0))
     distances = [
@@ -958,12 +706,6 @@ def test_the_person_enters_the_reachable_set_and_is_not_always_inside_it() -> No
     assert not overlaps(furthest)
 
 
-# --------------------------------------------------------------------------
-# The crossover. It is the answer the scaling table exists to give, and the
-# answer it must be able to give is "it does not".
-# --------------------------------------------------------------------------
-
-
 def test_the_crossover_is_the_smallest_measured_length_that_reaches_one() -> None:
     found = crossover(
         [_point(300, ratio=0.2), _point(3_000, ratio=0.9), _point(30_000, ratio=1.4)]
@@ -975,9 +717,7 @@ def test_the_crossover_is_the_smallest_measured_length_that_reaches_one() -> Non
 
 
 def test_a_ratio_that_never_reaches_one_reports_no_crossover() -> None:
-    """THE NEGATIVE TEST for the crossover, and the outcome issue #30 says must
-    not be softened: a plateau below 1.0 answers `None`, not the largest length
-    measured and not a fitted one."""
+    """THE NEGATIVE TEST for the crossover, and the outcome issue #30 says must"""
     found = crossover(
         [_point(300, ratio=0.06), _point(3_000, ratio=0.11), _point(30_000, ratio=0.12)]
     )
@@ -994,30 +734,21 @@ def test_a_ratio_that_falls_back_below_one_is_not_reported_as_a_clean_crossing()
 
 
 def test_a_crossover_over_no_measurements_is_refused() -> None:
-    """"No crossover" is a finding about the ratio. An empty ladder is the
-    absence of a measurement, and the two must not print the same sentence."""
+    """"No crossover" is a finding about the ratio. An empty ladder is the"""
     with pytest.raises(BenchError, match="nothing to look for"):
         crossover([])
 
 
 def test_the_marginal_ratio_refuses_an_artifact_that_did_not_grow() -> None:
-    """Δ SQLite <= 0 over an interval is a fact about that interval. Dividing by
-    it would manufacture an enormous marginal ratio and put it in a table beside
-    measured ones."""
+    """Δ SQLite <= 0 over an interval is a fact about that interval. Dividing by"""
     assert bench._marginal_ratio_text(1_000, 0) == "n/a"
     assert bench._marginal_ratio_text(1_000, -5) == "n/a"
     assert bench._marginal_ratio_text(1_000, 500) == "2.00x"
 
 
-# --------------------------------------------------------------------------
-# The scaling section of the report.
-# --------------------------------------------------------------------------
-
-
 @pytest.fixture()
 def ladder() -> list[ScalingPoint]:
-    """Two rungs whose ratio climbs and stays well below 1.0 — the shape issue
-    #30 expects if the compression argument does not hold."""
+    """Two rungs whose ratio climbs and stays well below 1.0 — the shape issue"""
     return [
         _point(
             300,
@@ -1031,9 +762,7 @@ def ladder() -> list[ScalingPoint]:
 
 
 def test_the_scaling_table_carries_every_column_the_issue_asks_for(ladder: list[ScalingPoint]) -> None:
-    """Issue #30: "raw CSV bytes, gzipped CSV bytes, SQLite bytes, gzipped
-    SQLite bytes, node and edge counts, and the headline ratio", one row per
-    measured length."""
+    """Issue #30: "raw CSV bytes, gzipped CSV bytes, SQLite bytes, gzipped"""
     report = render([], sensor_multiplier=None, scaling=ladder, **_RENDER_ARGS)
     header = next(
         line for line in report.splitlines() if line.startswith("| frames | robot time |")
@@ -1053,19 +782,14 @@ def test_the_scaling_table_carries_every_column_the_issue_asks_for(ladder: list[
 
 
 def test_the_scaling_block_states_the_sample_count_the_ladder_ran_at(ladder: list[ScalingPoint]) -> None:
-    """Issue #30: "it changes which frames count as overlapping, so the value
-    used must appear in the table's parameter block"."""
+    """Issue #30: "it changes which frames count as overlapping, so the value"""
     report = render([], sensor_multiplier=None, scaling=ladder, **_RENDER_ARGS)
     assert f"| envelope samples | {ladder[0].n_samples} |" in report
-    # ...and the per-scenario table's value is *not* stated as though something
-    # here had been measured at it, because nothing was.
     assert "| envelope samples | n/a — no table in this report was measured at it |" in report
 
 
 def test_a_ladder_that_never_reaches_one_says_so_and_projects_nothing(ladder: list[ScalingPoint]) -> None:
-    """THE HONEST-OUTCOME CLAUSE, in the output rather than in a commit message.
-    Issue #30: "If the ratio plateaus below 1.0, say so in bench/results.md and
-    in the PR body, and do not soften it"."""
+    """THE HONEST-OUTCOME CLAUSE, in the output rather than in a commit message."""
     report = render([], sensor_multiplier=None, scaling=ladder, **_RENDER_ARGS)
     assert "does not reach 1.0 at any measured length" in report
     assert "No crossover is projected" in report
@@ -1074,8 +798,7 @@ def test_a_ladder_that_never_reaches_one_says_so_and_projects_nothing(ladder: li
 
 
 def test_a_ladder_that_crosses_names_the_length_it_crossed_at(ladder: list[ScalingPoint]) -> None:
-    """The positive half, so the test above is not passing against a report that
-    says "no crossover" whatever it is given."""
+    """The positive half, so the test above is not passing against a report that"""
     crossing = [
         ladder[0],
         _point(
@@ -1090,9 +813,7 @@ def test_a_ladder_that_crosses_names_the_length_it_crossed_at(ladder: list[Scali
 
 
 def test_a_ladder_that_starts_above_one_does_not_claim_a_bounded_crossing() -> None:
-    """If the shortest rung already clears 1.0 there is no measured length below
-    it to bound the crossing, and the report must not name a range it did not
-    measure the bottom of."""
+    """If the shortest rung already clears 1.0 there is no measured length below"""
     report = render(
         [],
         sensor_multiplier=None,
@@ -1129,17 +850,13 @@ def test_the_control_row_is_absent_rather_than_faked_when_it_was_not_run(ladder:
     )
     assert "**Not measured in this run.**" not in with_control
     assert "| 300 | 512 | 130,000 |" in with_control
-    # ...and the size of the reduction's effect is stated as a number, since a
-    # reader comparing two rows by eye is how a 13% difference gets called
-    # "about the same".
     assert "+15,000 bytes (+13.0%), +0 edges, +0 nodes" in with_control
 
 
 def test_a_control_that_changed_nothing_says_zero_rather_than_going_quiet(
     ladder: list[ScalingPoint],
 ) -> None:
-    """The measured outcome at 300 frames, and the one most easily mistaken for
-    a control that never ran: the two sample counts produce the same artifact."""
+    """The measured outcome at 300 frames, and the one most easily mistaken for"""
     report = render(
         [],
         sensor_multiplier=None,
@@ -1158,8 +875,7 @@ def test_a_report_with_no_scaling_carries_no_scaling_section() -> None:
 
 
 def test_one_report_carries_both_tables(ladder: list[ScalingPoint]) -> None:
-    """Issue #30: "`bench/results.md` gains the scaling table **alongside** the
-    per-scenario one". Both sections, one file, from `--all --scaling`."""
+    """Issue #30: "`bench/results.md` gains the scaling table **alongside** the"""
     report = render([_result()], sensor_multiplier=None, scaling=ladder, **_RENDER_ARGS)
     assert "## Sizes and ratios" in report
     assert "## Ratio versus run length" in report
@@ -1172,15 +888,8 @@ def test_render_still_refuses_a_report_with_nothing_in_it_at_all() -> None:
         render([], sensor_multiplier=None, scaling=[], **_RENDER_ARGS)
 
 
-# --------------------------------------------------------------------------
-# The scaling CLI, run for real at a length a test can afford.
-# --------------------------------------------------------------------------
-
-
 def test_cli_scaling_measures_the_ladder_it_was_given(tmp_path: Path) -> None:
-    """`--scaling` on its own: no scenario selection, and the report is the
-    ladder. Two short rungs at coarse envelope parameters — this is a test about
-    the ladder being measured and reported, not about envelope fidelity."""
+    """`--scaling` on its own: no scenario selection, and the report is the"""
     out = tmp_path / "scaling.md"
     code = bench.main(
         [
@@ -1206,9 +915,6 @@ def test_cli_scaling_measures_the_ladder_it_was_given(tmp_path: Path) -> None:
     assert "| 20 |" in report
     assert "| 40 |" in report
     assert "| lengths | 20, 40 |" in report
-    # Same sample count as the per-scenario flag, so there is no reduction to
-    # control for and the section says that rather than comparing a parameter
-    # with itself.
     assert "**Not measured in this run.**" in report
     assert str(tmp_path) not in report
 
@@ -1216,8 +922,7 @@ def test_cli_scaling_measures_the_ladder_it_was_given(tmp_path: Path) -> None:
 def test_cli_scaling_measures_a_control_when_the_sample_counts_differ(
     tmp_path: Path,
 ) -> None:
-    """The ladder is cheap because `n_samples` is reduced, and the size of that
-    reduction's effect is measured at one length rather than asserted."""
+    """The ladder is cheap because `n_samples` is reduced, and the size of that"""
     out = tmp_path / "scaling.md"
     code = bench.main(
         [
@@ -1245,8 +950,7 @@ def test_cli_scaling_measures_a_control_when_the_sample_counts_differ(
 
 
 def test_two_runs_of_one_scaling_point_agree_on_every_byte_count(tmp_path: Path) -> None:
-    """Determinism, on the rungs as much as on the scenarios: a ladder that
-    moved between two runs would make the trend down it unreadable."""
+    """Determinism, on the rungs as much as on the scenarios: a ladder that"""
     a = run_scaling_point(20, tmp_path / "a", seed=0, **_FAST)
     b = run_scaling_point(20, tmp_path / "b", seed=0, **_FAST)
     assert a.sizes == b.sizes
@@ -1266,20 +970,12 @@ def test_two_runs_of_one_scaling_point_agree_on_every_byte_count(tmp_path: Path)
     ],
 )
 def test_cli_refuses_a_ladder_that_is_not_one(tmp_path: Path, ladder: str) -> None:
-    """A ladder out of order would turn "below 1.0 at every shorter measured
-    length" into a claim about the order the lengths were typed in."""
+    """A ladder out of order would turn "below 1.0 at every shorter measured"""
     with pytest.raises(SystemExit) as excinfo:
         bench.main(
             ["--scaling", "--scaling-frames", ladder, "--out", str(tmp_path / "r.md")]
         )
     assert excinfo.value.code == bench.EXIT_USAGE
-
-
-# --------------------------------------------------------------------------
-# Hand-built results, for the report tests above. Deliberately not a live run:
-# a test about what the report *says* must not depend on what the graph
-# currently *measures*.
-# --------------------------------------------------------------------------
 
 
 def _result(**overrides) -> ScenarioResult:
@@ -1310,12 +1006,7 @@ def _point(
     sizes: Sizes | None = None,
     n_samples: int = bench.SCALING_N_SAMPLES,
 ) -> ScalingPoint:
-    """One hand-built rung. Give it a `ratio` or a `Sizes`, not both.
-
-    `ratio` builds a `Sizes` whose headline is exactly that number, which is
-    what the crossover tests are about; `sizes` is for the report tests, where
-    the individual byte columns are what is being asserted.
-    """
+    """One hand-built rung. Give it a `ratio` or a `Sizes`, not both."""
     if (ratio is None) == (sizes is None):
         raise TypeError("_point takes exactly one of ratio= and sizes=")
     if sizes is None:
@@ -1334,32 +1025,14 @@ def _point(
     )
 
 
-# --------------------------------------------------------------------------
-# The resolution curve (issue #35). What evidence costs per unit of resolution.
-#
-# THE TWO TESTS THIS SECTION EXISTS FOR:
-# `test_the_occurrence_level_cannot_answer_the_separation_timeline` and
-# `test_the_contact_check_says_no_when_the_occurrence_layer_is_wrong`. The curve
-# is a check like everything else here, so both halves of it are fed what they
-# guard against: a level that cannot answer must say could-not-evaluate rather
-# than agree, and a level that answers *wrongly* must say disagree rather than
-# report a small artifact.
-# --------------------------------------------------------------------------
-
-#: The fixture the level checks run against — the one scenario that contacts,
-#: because `did_contact_occur` agreeing on a run with no contact is agreement on
-#: a negative and proves nothing about whether it can fail.
 RESOLUTION_SCENARIO = "contact"
 
 
 @pytest.fixture(scope="module")
 def built(tmp_path_factory) -> tuple[Path, Path]:
-    """One real build: `(csv, sqlite)`. Module-scoped, and built exactly once —
-    which is also what the curve itself must do."""
+    """One real build: `(csv, sqlite)`. Module-scoped, and built exactly once —"""
     work = tmp_path_factory.mktemp("resolution")
     run_scenario(RESOLUTION_SCENARIO, work, seed=0, **_FAST)
-    # `_measure` names its files after the scenario; `bench._work_paths` is the
-    # one definition of that and the tests read it rather than restate it.
     return bench._work_paths(scenario(RESOLUTION_SCENARIO), work)
 
 
@@ -1377,23 +1050,13 @@ def views(built, tmp_path_factory) -> dict[str, Path]:
 @pytest.fixture(scope="module")
 def truth(built) -> bench.GroundTruth:
     csv_path, _ = built
-    # `records=None`, written down rather than defaulted (issue #59): this
-    # fixture is built by `run_scenario`, which hands `graph.build` no record
-    # stream, so its Layer A ground truth genuinely does not exist. That is the
-    # state the whole curve was silently in before issue #59, and the tests below
-    # use it as the negative case rather than pretending it cannot happen.
     return bench.ground_truth_from_csv(
         csv_path, scenario(RESOLUTION_SCENARIO).world, records=None
     )
 
 
 def _resolution_of(level: str) -> float:
-    """The level's own timestamp quantum, the way `run_resolution_curve` sets it.
-
-    A test that passed `TIME_TOL_S` for every level would grade `occurrence`
-    against a precision it does not claim — the defect this mirrors exists to
-    keep out.
-    """
+    """The level's own timestamp quantum, the way `run_resolution_curve` sets it."""
     return (
         graph.OCCURRENCE_TIME_RESOLUTION_S
         if level == bench.OCCURRENCE_LEVEL
@@ -1413,9 +1076,6 @@ def _checks(view: Path, level: str, truth: bench.GroundTruth) -> dict[str, str]:
     }
 
 
-#: The Layer B half of the question set, by name. The unattested fixture above
-#: can only be asked these, and saying which is which here keeps every test that
-#: uses it from restating the split.
 _SCENE_QUERIES = tuple(
     q.name for q in bench.RESOLUTION_QUERIES if q.layer == query.LAYER_B
 )
@@ -1425,12 +1085,7 @@ _RECORD_QUERIES = tuple(
 
 
 def test_each_view_keeps_only_what_its_level_retains(views: dict[str, Path]) -> None:
-    """The three views are disjoint layers of one artifact, not three copies.
-
-    If the occurrence view kept the edges it would cost what the edge layer
-    costs, and the curve would be flat for a reason that has nothing to do with
-    resolution.
-    """
+    """The three views are disjoint layers of one artifact, not three copies."""
     def counts(path: Path) -> tuple[int, int]:
         conn = store.connect(path)
         try:
@@ -1452,8 +1107,7 @@ def test_each_view_keeps_only_what_its_level_retains(views: dict[str, Path]) -> 
 def test_the_per_frame_view_has_a_row_per_frame_per_relationship(
     built, views: dict[str, Path]
 ) -> None:
-    """The incremental rule run backwards: an interval asserts the relationship
-    held at every frame under it, and this writes that down once per frame."""
+    """The incremental rule run backwards: an interval asserts the relationship"""
     _, sqlite_path = built
     conn = store.connect(sqlite_path)
     try:
@@ -1473,11 +1127,7 @@ def test_the_per_frame_view_has_a_row_per_frame_per_relationship(
 
 
 def test_the_coarser_the_level_the_fewer_the_bytes(views: dict[str, Path]) -> None:
-    """The curve's shape, on a real build. Not a golden ratio — an ordering.
-
-    A number would move with the schema; the ordering is the claim, and it is
-    the one that would break if a view stopped dropping what its level discards.
-    """
+    """The curve's shape, on a real build. Not a golden ratio — an ordering."""
     sizes = {level: path.stat().st_size for level, path in views.items()}
     assert (
         sizes[bench.OCCURRENCE_LEVEL]
@@ -1489,13 +1139,7 @@ def test_the_coarser_the_level_the_fewer_the_bytes(views: dict[str, Path]) -> No
 def test_the_occurrence_level_answers_the_questions_it_can(
     views: dict[str, Path], truth: bench.GroundTruth
 ) -> None:
-    """The finding the issue exists to produce, on a fixture that contacts.
-
-    `min_separation` and `did_contact_occur` survive two orders of magnitude of
-    coarsening; the per-frame timeline and the timing of the closest approach do
-    not. That is "did-contact-occur needs only occurrence resolution, the
-    separation timeline needs transition resolution", measured.
-    """
+    """The finding the issue exists to produce, on a fixture that contacts."""
     assert truth.contact_occurred, (
         "precondition failed: this fixture does not contact, so agreement on "
         "did_contact_occur would be agreement on a negative."
@@ -1512,15 +1156,7 @@ def test_the_occurrence_level_answers_the_questions_it_can(
 def test_the_edge_levels_answer_every_question(
     views: dict[str, Path], truth: bench.GroundTruth, level: str
 ) -> None:
-    """The other end of the curve: the fine layers still agree on all four.
-
-    This is the control. Without it, "the occurrence layer disagrees" would be
-    indistinguishable from "the check disagrees with everything".
-
-    Scene questions only — this fixture holds no record stream, and what the
-    Layer A questions do on it is
-    `test_a_build_with_no_record_stream_cannot_evaluate_layer_a`.
-    """
+    """The other end of the curve: the fine layers still agree on all four."""
     verdicts = _checks(views[level], level, truth)
     assert {verdicts[name] for name in _SCENE_QUERIES} == {AGREE}
 
@@ -1528,13 +1164,7 @@ def test_the_edge_levels_answer_every_question(
 def test_the_occurrence_level_cannot_answer_the_separation_timeline(
     views: dict[str, Path], truth: bench.GroundTruth
 ) -> None:
-    """**COULD-NOT-EVALUATE never resolves to AGREE**, and this is where it would.
-
-    The occurrence layer holds events, not states. A harness that scored "no
-    per-frame separation" as agreement would report the coarsest level answering
-    everything at a fraction of the bytes, which is the flattering wrong answer
-    this whole file is written against.
-    """
+    """**COULD-NOT-EVALUATE never resolves to AGREE**, and this is where it would."""
     answers = bench.answers_at_level(
         views[bench.OCCURRENCE_LEVEL],
         bench.OCCURRENCE_LEVEL,
@@ -1556,13 +1186,7 @@ def test_the_occurrence_level_cannot_answer_the_separation_timeline(
 
 
 def _timing_truth(candidates: tuple[float, ...]) -> bench.GroundTruth:
-    """A ground truth whose only content is when the closest approach was.
-
-    Hand-built rather than measured, because what is under test is the *shape* of
-    the comparison — how a coarse timestamp fares against the tolerance the
-    artifact advertises — and a fixture would tie it to whether that particular
-    run's minimum happened to last longer than a second.
-    """
+    """A ground truth whose only content is when the closest approach was."""
     return bench.GroundTruth(
         min_separation=0.2,
         t_closest_approach=candidates[0],
@@ -1574,15 +1198,7 @@ def _timing_truth(candidates: tuple[float, ...]) -> bench.GroundTruth:
 
 
 def test_the_coarse_timestamp_is_reported_as_a_disagreement() -> None:
-    """**The ±1 s cost, priced.** Reported rather than tuned away.
-
-    `TIME_TOL_S` is what the artifact advertises for interval endpoints, and a
-    timestamp rounded to a whole second cannot meet it when the event it names
-    did not happen on a second boundary. The issue's instruction is to report the
-    divergence, so this must come out `DISAGREE` with the delta in the detail —
-    not `AGREE` on the strength of the level's own coarser resolution, which
-    would make the check unable to fail by construction.
-    """
+    """**The ±1 s cost, priced.** Reported rather than tuned away."""
     query = next(
         q for q in bench.RESOLUTION_QUERIES if q.name == "time_of_closest_approach"
     )
@@ -1605,10 +1221,7 @@ def test_the_coarse_timestamp_is_reported_as_a_disagreement() -> None:
 
 
 def test_an_answer_inside_the_candidate_set_agrees() -> None:
-    """The other half, or the check above would be unfalsifiable in the other
-    direction: an answer naming a frame the artifact cannot tell from the
-    minimum is *correct*, and every frame within `DISTANCE_TOL_M` of the minimum
-    is such a frame (docs/lossiness.md Unanswerable #4)."""
+    """The other half, or the check above would be unfalsifiable in the other"""
     query = next(
         q for q in bench.RESOLUTION_QUERIES if q.name == "time_of_closest_approach"
     )
@@ -1642,15 +1255,7 @@ def test_an_answer_inside_the_candidate_set_agrees() -> None:
 
 
 def test_a_coarse_level_is_imprecise_within_its_quantum_and_wrong_outside_it() -> None:
-    """THE NEGATIVE TEST for the quantum-aware comparison.
-
-    The fix that stopped `occurrence` scoring `DISAGREE` for being coarse must
-    not have stopped it scoring `DISAGREE` for being *wrong*. A check that
-    cannot fail is not a check, and "widen the tolerance until the level
-    passes" is the failure mode this guards.
-
-    One quantum (1.0 s), three answers, three verdicts.
-    """
+    """THE NEGATIVE TEST for the quantum-aware comparison."""
     query = next(
         q for q in bench.RESOLUTION_QUERIES if q.name == "time_of_closest_approach"
     )
@@ -1667,11 +1272,7 @@ def test_a_coarse_level_is_imprecise_within_its_quantum_and_wrong_outside_it() -
 
     # Inside TIME_TOL_S — the coarse timestamp landed on the answer anyway.
     assert verdict_for(45.98) == AGREE
-    # Outside the tolerance, inside the quantum — the real occurrence case,
-    # 0.02 s out on a level that promises only 1.0 s. Imprecise, not wrong.
     assert verdict_for(46.00) == COULD_NOT_EVALUATE
-    # Outside the quantum too. The level misplaced the event by more than its
-    # own resolution, and no widening of the tolerance may excuse that.
     assert verdict_for(48.00) == DISAGREE
 
     check = bench.check_level(
@@ -1689,14 +1290,7 @@ def test_a_coarse_level_is_imprecise_within_its_quantum_and_wrong_outside_it() -
 def test_a_sustained_minimum_is_locatable_even_at_one_second(
     views: dict[str, Path], truth: bench.GroundTruth
 ) -> None:
-    """The measured counterpart, and it is a finding rather than a formality.
-
-    On this fixture the robot is in contact for more than a second, so the set of
-    frames the artifact cannot tell from the minimum spans a whole second and the
-    ±1 s timestamp lands inside it. *When* a coarse timestamp is good enough is a
-    property of the event, not of the recorder — which is exactly what a curve
-    over resolution is for.
-    """
+    """The measured counterpart, and it is a finding rather than a formality."""
     query = next(
         q for q in bench.RESOLUTION_QUERIES if q.name == "time_of_closest_approach"
     )
@@ -1725,14 +1319,7 @@ def test_a_sustained_minimum_is_locatable_even_at_one_second(
 def test_the_contact_check_says_no_when_the_occurrence_layer_is_wrong(
     views: dict[str, Path], truth: bench.GroundTruth, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for the occurrence layer's one closed-world answer.
-
-    "No `contact_began` row" is read as "no contact occurred", which is only
-    legitimate because the artifact carries the retention rule saying one would
-    have been written. So the check must catch a layer that lost the row: delete
-    it and the verdict has to flip, or the coarse level would score `AGREE` for
-    saying nothing at all.
-    """
+    """THE NEGATIVE TEST for the occurrence layer's one closed-world answer."""
     tampered = tmp_path / "tampered.sqlite"
     shutil.copyfile(views[bench.OCCURRENCE_LEVEL], tampered)
     conn = store.connect(tampered)
@@ -1760,11 +1347,7 @@ def test_the_contact_check_says_no_when_the_occurrence_layer_is_wrong(
 def test_a_perturbed_value_is_caught_at_every_level(
     views: dict[str, Path], truth: bench.GroundTruth, tmp_path: Path
 ) -> None:
-    """docs/lossiness.md's "ship the negative test", applied to each view.
-
-    One distance shifted by more than `DISTANCE_TOL_M`, at each level, in the
-    column that level answers from. Every one must report `DISAGREE`.
-    """
+    """docs/lossiness.md's "ship the negative test", applied to each view."""
     for level, path in views.items():
         tampered = tmp_path / f"tampered_{level}.sqlite"
         shutil.copyfile(path, tampered)
@@ -1817,9 +1400,6 @@ def test_an_artifact_with_no_rows_at_a_level_could_not_evaluate(
         empty, bench.TRANSITION_LEVEL, attestation=None, keyring=None
     )
     assert answers.min_separation is None
-    # And the closed-world reading does not survive the layer it was licensed
-    # by: a view with nothing in it does not thereby report "no contact
-    # occurred" (issue #37 — before the query layer, this answered `False`).
     assert answers.contact_occurred is None
     verdicts = {
         q.name: bench.check_level(
@@ -1833,16 +1413,7 @@ def test_an_artifact_with_no_rows_at_a_level_could_not_evaluate(
 
 
 def test_a_view_that_still_holds_a_foreign_layer_is_refused(built) -> None:
-    """THE NEGATIVE TEST for the level separation, which used to be a branch.
-
-    Since issue #37 `answers_at_level` does not know how to answer anything — it
-    puts the questions to `reg.query`, and what keeps the occurrence level from
-    reporting the edge layer's answers is that `materialize_level` emptied the
-    edge table. So the thing that has to be checked is that the view really is
-    the level it claims to be: the *unprojected* build holds both layers, and
-    asking it for the occurrence level's answers must be refused rather than
-    quietly answered at edge resolution.
-    """
+    """THE NEGATIVE TEST for the level separation, which used to be a branch."""
     _, sqlite_path = built
     with pytest.raises(BenchError, match="foreign|still holds rows"):
         bench.answers_at_level(
@@ -1856,13 +1427,7 @@ def test_a_view_that_still_holds_a_foreign_layer_is_refused(built) -> None:
 def test_the_benchmark_and_the_query_layer_answer_with_one_implementation(
     built,
 ) -> None:
-    """Issue #37's "extract, do not duplicate", asserted.
-
-    `min_separation_from_graph` is `reg.query.min_separation` with a timing
-    wrapper; the ground-truth-from-CSV path is the *other* implementation and
-    exists on purpose. If these two ever disagree, one of them has grown a
-    second copy of the question.
-    """
+    """Issue #37's "extract, do not duplicate", asserted."""
     _, sqlite_path = built
     conn = store.connect(sqlite_path)
     try:
@@ -1890,13 +1455,7 @@ def test_a_level_nobody_defined_is_refused(
 
 
 def test_the_curve_builds_the_graph_exactly_once(tmp_path: Path, monkeypatch) -> None:
-    """Issue #35's runtime note, as an assertion rather than as a good intention.
-
-    "The resolution curve is three views of the *same* builds, so it must not
-    re-run the simulator or rebuild graphs per level." That is a correctness
-    requirement as much as a cost one: three builds would differ in more than
-    resolution, and the curve would not be a curve over resolution.
-    """
+    """Issue #35's runtime note, as an assertion rather than as a good intention."""
     builds: list[object] = []
     real_build = graph.build
 
@@ -1919,15 +1478,7 @@ def test_the_curve_builds_the_graph_exactly_once(tmp_path: Path, monkeypatch) ->
 
 
 def test_the_curve_is_deterministic(tmp_path: Path) -> None:
-    """Same seed and parameters, same bytes at every level (rule 2).
-
-    **Byte-for-byte, not merely the same length** (issue #59). The curve now
-    signs a record stream, and the obvious way to do that — `reg.chain.
-    generate_keyring`, which draws from OS entropy — would leave every size in
-    this table identical while every MAC in the artifact differed between two
-    runs of one command. A comparison of byte *counts* cannot see that, so this
-    compares the files.
-    """
+    """Same seed and parameters, same bytes at every level (rule 2)."""
     kwargs = {"seed": 0, "timing_repeats": 1, **_FAST}
     a = bench.run_resolution_curve(30, tmp_path / "a", **kwargs)
     b = bench.run_resolution_curve(30, tmp_path / "b", **kwargs)
@@ -1961,21 +1512,12 @@ def _level(level: str, **overrides) -> bench.ResolutionPoint:
             bench.LevelCheck(query=q.name, verdict=AGREE, detail="0.1 vs 0.1")
             for q in bench.RESOLUTION_QUERIES
         ),
-        # `None` unless a test overrides it: the render tests are about the
-        # *shape* of the report, and a hand-written byte attribution here would
-        # be a made-up measurement in every one of them. The shapes that use it
-        # take it explicitly (issue #116).
         "tables": None,
     }
     fields.update(overrides)
     return bench.ResolutionPoint(**fields)  # type: ignore[arg-type]
 
 
-#: A hand-built Layer A ground truth for the render tests. Hand-built for the
-#: same reason `_timing_truth` is: what is under test is the *shape* of the
-#: report — that the coverage fraction, the price column and the Layer A finding
-#: all render — and a measured fixture would tie those assertions to what one
-#: run's policy happened to declare.
 _ATTESTATION_TRUTH = bench.AttestationTruth(
     declaration_count=12,
     verdict_count=300,
@@ -2020,13 +1562,7 @@ def _curve(points=None, **overrides) -> bench.ResolutionCurve:
 
 
 def test_bytes_per_hour_is_the_headline_and_no_csv_ratio_appears() -> None:
-    """Issue #35: "do not report a ratio against the CSV as the headline. Report
-    bytes/hour and the agreement column."
-
-    docs/plan.md Claim 1 forbids quoting a ratio against the stream while the
-    measured one is below 1, so the table must not carry one at all — a column
-    nobody is allowed to quote is a column that gets quoted.
-    """
+    """Issue #35: "do not report a ratio against the CSV as the headline. Report"""
     report = render(
         [], sensor_multiplier=None, resolution=_curve(), **_RENDER_ARGS
     )
@@ -2043,8 +1579,7 @@ def test_bytes_per_hour_is_the_headline_and_no_csv_ratio_appears() -> None:
 
 
 def test_the_resolution_table_carries_a_verdict_per_level_and_query() -> None:
-    """The column that decides it. A size table with no agreement column would
-    report a smaller artifact and say nothing about whether it still works."""
+    """The column that decides it. A size table with no agreement column would"""
     points = [
         _level(bench.OCCURRENCE_LEVEL, checks=(
             bench.LevelCheck("min_separation", AGREE, "0.1 vs 0.1"),
@@ -2060,8 +1595,7 @@ def test_the_resolution_table_carries_a_verdict_per_level_and_query() -> None:
 
 
 def test_a_level_that_could_not_evaluate_does_not_summarise_as_agree() -> None:
-    """The third verdict never resolves to the first, and a wrong answer outranks
-    a missing one — otherwise a broken level would read as a merely partial one."""
+    """The third verdict never resolves to the first, and a wrong answer outranks"""
     agreeing = _level("x", checks=(bench.LevelCheck("q", AGREE, ""),))
     silent = _level("x", checks=(
         bench.LevelCheck("q", AGREE, ""),
@@ -2078,8 +1612,7 @@ def test_a_level_that_could_not_evaluate_does_not_summarise_as_agree() -> None:
 
 
 def test_the_report_says_the_per_frame_view_is_a_lower_bound() -> None:
-    """It expands the intervals; it cannot restore the nodes issue #29 removed.
-    A reader must not read that row as what a per-frame artifact costs."""
+    """It expands the intervals; it cannot restore the nodes issue #29 removed."""
     report = render(
         [], sensor_multiplier=None, resolution=_curve(), **_RENDER_ARGS
     )
@@ -2093,8 +1626,7 @@ def test_a_report_with_no_resolution_curve_carries_no_such_section() -> None:
 
 
 def test_a_curve_with_no_points_is_refused() -> None:
-    """An empty curve would read as "no level answered anything", which is a
-    finding. This is the absence of a measurement."""
+    """An empty curve would read as "no level answered anything", which is a"""
     with pytest.raises(BenchError, match="no points"):
         render([], sensor_multiplier=None, resolution=_curve([]), **_RENDER_ARGS)
 
@@ -2141,23 +1673,7 @@ def test_cli_resolution_writes_the_curve(tmp_path: Path) -> None:
 
 
 def test_cli_resolution_does_not_fail_on_its_own_finding(tmp_path: Path) -> None:
-    """The exit code must not gate on the per-level verdicts.
-
-    The occurrence level being unable to say *when* the closest approach
-    happened is the measurement, not a regression. A command that exited
-    non-zero on its own finding would push the next person to tune the finding
-    away — which is the one thing issue #35 says not to do.
-
-    **This assertion used to look for `DISAGREE`.** It changed with the
-    quantum-aware comparison in `_closest_approach_time_check`: the occurrence
-    level records to 1.0 s and was being graded against 0.01 s, so answering
-    46.00 s against a true 45.98 s scored `DISAGREE` — a level marked wrong for
-    being exactly as coarse as it says it is. The natural finding at this level
-    is a refusal, so that is what is asserted, and it is asserted specifically
-    rather than as "not AGREE": a run where every level agreed would prove
-    nothing about the exit code, and so would one that had quietly started
-    disagreeing again.
-    """
+    """The exit code must not gate on the per-level verdicts."""
     out = tmp_path / "resolution.md"
     code = bench.main(
         [
@@ -2192,36 +1708,12 @@ def test_cli_resolution_does_not_fail_on_its_own_finding(tmp_path: Path) -> None
     )
 
 
-# --------------------------------------------------------------------------
-# LAYER A IN THE CURVE (issue #59).
-#
-# THE TESTS THIS SECTION EXISTS FOR:
-# `test_the_measured_build_carries_a_non_zero_layer_a` and the four negative
-# tests under it. The bug this section was written against is silently-zero —
-# `_measure` never passed `records=`, so the artifact every published number came
-# from held no declaration, no verdict, no fault and no chain, and nothing said
-# so. A zero is invisible in a byte column, so the counts are asserted directly;
-# and a check that has only ever seen a healthy artifact has not been shown able
-# to fail, so each of the four record questions is fed the condition it guards
-# against.
-# --------------------------------------------------------------------------
-
-#: Long enough for the fixture to emit several declarations, several hundred
-#: verdicts and a non-zero number of faults, and short enough to build inside a
-#: test. Not a golden number: what the assertions below check is that each count
-#: is non-zero, never what it is.
 ATTESTED_FRAMES = 120
 
 
 @pytest.fixture(scope="module")
 def attested(tmp_path_factory) -> tuple[bench.ResolutionCurve, Path, dict[str, Path]]:
-    """One real attested curve: `(curve, artifact, views)`. Built once.
-
-    The curve's own views are on disk where `run_resolution_curve` left them, so
-    the tampering tests copy those rather than re-materializing — a second
-    projection would be a second artifact and the comparison would be against a
-    file the curve never measured.
-    """
+    """One real attested curve: `(curve, artifact, views)`. Built once."""
     work = tmp_path_factory.mktemp("attested")
     curve = bench.run_resolution_curve(
         ATTESTED_FRAMES, work, seed=0, timing_repeats=1, **_FAST
@@ -2254,15 +1746,7 @@ def _record_checks(
 
 
 def test_the_measured_build_carries_a_non_zero_layer_a(attested) -> None:
-    """**THE TEST THIS ISSUE EXISTS FOR.** Every Layer A count must be non-zero.
-
-    Before issue #59 all four were zero and the report said nothing, because
-    `_measure` called `graph.build` without `records=` and a build handed no
-    record stream is indistinguishable in a byte count from a run that produced
-    none. A test that only checked the report renders would have passed
-    throughout. This one fails on zero, which is the only thing that stops it
-    happening again.
-    """
+    """**THE TEST THIS ISSUE EXISTS FOR.** Every Layer A count must be non-zero."""
     curve, artifact, _ = attested
     counts = curve.attestation_counts
     for name in ("declarations", "verdicts", "faults", "chain_records"):
@@ -2271,9 +1755,6 @@ def test_the_measured_build_carries_a_non_zero_layer_a(attested) -> None:
             "is the bug issue #59 exists to fix: Layer A absent from every number "
             "the curve publishes, with nothing saying so."
         )
-    # And the rows really are in the file, not only in the ground truth: the
-    # counts above come from the emitted stream, and a build that dropped them on
-    # the way in would still satisfy them.
     conn = store.connect(artifact)
     try:
         assert query.attestation_state(conn) == "present"
@@ -2287,15 +1768,7 @@ def test_the_measured_build_carries_a_non_zero_layer_a(attested) -> None:
 def test_the_fixture_declares_a_box_it_never_leaves_and_is_still_refused(
     attested,
 ) -> None:
-    """The fixture's fault is a real one, and it is the one it claims.
-
-    `reg.scenarios.LONG_RUN_DECLARED_Q_BOUNDS` contains every configuration the
-    run commands, so the policy's claim about *where the arm is* is true at every
-    frame. The faults come from the reachable set over the declaration's horizon
-    leaving that box — which is `declaration_action_mismatch` and nothing else. A
-    fixture producing some other fault would be measuring a different run than
-    the one its docstring describes.
-    """
+    """The fixture's fault is a real one, and it is the one it claims."""
     curve, _, _ = attested
     faults = {v[4] for v in curve.truth.attestation.violations}
     assert faults == {long_run(ATTESTED_FRAMES).fault} == {
@@ -2307,12 +1780,7 @@ def test_the_fixture_declares_a_box_it_never_leaves_and_is_still_refused(
 
 
 def test_every_layer_a_question_agrees_at_the_edge_levels(attested) -> None:
-    """The control for the four negative tests below.
-
-    Without it, "the tampered view disagrees" would be indistinguishable from
-    "this check disagrees with everything", which is the failure mode a harness
-    that has only ever been run against a broken artifact has.
-    """
+    """The control for the four negative tests below."""
     curve, _, views = attested
     for level in (bench.TRANSITION_LEVEL, bench.PER_FRAME_LEVEL):
         checks = _record_checks(views[level], level, curve)
@@ -2322,14 +1790,7 @@ def test_every_layer_a_question_agrees_at_the_edge_levels(attested) -> None:
 def test_a_build_with_no_record_stream_cannot_evaluate_layer_a(
     views: dict[str, Path], truth: bench.GroundTruth
 ) -> None:
-    """**COULD-NOT-EVALUATE never resolves to AGREE**, for the record questions.
-
-    The `contact` fixture is built by `run_scenario`, which passes
-    `records=None`. Every Layer A question over it has to come back
-    could-not-evaluate at every level — not `AGREE` on the strength of an empty
-    record table, which is exactly what a closed-world read of a table nobody
-    wrote to would produce.
-    """
+    """**COULD-NOT-EVALUATE never resolves to AGREE**, for the record questions."""
     for level in bench.RESOLUTION_LEVELS:
         verdicts = _checks(views[level], level, truth)
         for name in _RECORD_QUERIES:
@@ -2351,13 +1812,7 @@ def _tamper(view: Path, out: Path, sql: str, params: tuple = ()) -> Path:
 def test_declared_bound_says_no_when_the_declarations_are_wrong(
     attested, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for "every Declaration, in full".
-
-    Two ways it must be able to say no, and they are different findings: a
-    declaration whose *field* was altered is a level answering wrongly, and a
-    declaration whose region the level no longer holds is a level that cannot
-    answer. Neither may come back `AGREE`.
-    """
+    """THE NEGATIVE TEST for "every Declaration, in full"."""
     curve, _, views = attested
     level = bench.TRANSITION_LEVEL
 
@@ -2370,10 +1825,6 @@ def test_declared_bound_says_no_when_the_declarations_are_wrong(
         _record_checks(altered, level, curve)["declared_bound"].verdict == DISAGREE
     )
 
-    # And the same question with the claimed region removed. `reg.query` refuses
-    # rather than reporting a declaration with no bound, and the check must carry
-    # that refusal through as could-not-evaluate rather than scoring the fields
-    # it can still see.
     regionless = _tamper(
         views[level],
         tmp_path / "regionless.sqlite",
@@ -2387,14 +1838,7 @@ def test_declared_bound_says_no_when_the_declarations_are_wrong(
 def test_violations_says_no_when_a_fault_is_dropped_or_reattributed(
     attested, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for "every fault, with full attribution".
-
-    docs/lossiness.md gives this question exact set equality — "a missed or
-    invented fault is a failure" — so a level that lost one refused action, and a
-    level that kept every fault code but forgot which declaration it was raised
-    against, both have to say no. The second is the one a check comparing fault
-    codes alone would miss.
-    """
+    """THE NEGATIVE TEST for "every fault, with full attribution"."""
     curve, _, views = attested
     level = bench.TRANSITION_LEVEL
 
@@ -2419,17 +1863,7 @@ def test_violations_says_no_when_a_fault_is_dropped_or_reattributed(
 def test_verdicts_says_no_when_an_adjudication_or_its_bound_is_lost(
     attested, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for "every Verdict, in full".
-
-    An altered field is a wrong answer; a lost clamped bound is a missing one.
-    The two get different verdicts on purpose — collapsing them would let a level
-    that quietly dropped the region a clamp applied score `AGREE` on a question
-    whose whole predicate is "in full".
-
-    The altered field is `t` and not `outcome` because the schema refuses to hold
-    a CLAMP with no clamped envelope — which is the store doing its job, and
-    means an outcome cannot be edited in isolation at all.
-    """
+    """THE NEGATIVE TEST for "every Verdict, in full"."""
     curve, _, views = attested
     level = bench.TRANSITION_LEVEL
 
@@ -2453,13 +1887,7 @@ def test_verdicts_says_no_when_an_adjudication_or_its_bound_is_lost(
 def test_the_chain_check_says_no_when_the_record_is_truncated_or_altered(
     attested, tmp_path: Path
 ) -> None:
-    """THE NEGATIVE TEST for "the complete hash chain". Two artifacts, two ways.
-
-    An altered field breaks a MAC and a removed record leaves a dangling
-    `FOLLOWS` link; the walk reports both, and this check must carry them through
-    as `DISAGREE` rather than reading "a chain came back" as a chain that
-    verified.
-    """
+    """THE NEGATIVE TEST for "the complete hash chain". Two artifacts, two ways."""
     curve, _, views = attested
     level = bench.TRANSITION_LEVEL
 
@@ -2483,17 +1911,7 @@ def test_the_chain_check_says_no_when_the_record_is_truncated_or_altered(
 def test_a_chain_that_verified_over_a_short_record_is_still_a_disagreement(
     attested,
 ) -> None:
-    """Why the emitted lengths are in this predicate and not just `VERIFIED`.
-
-    `reg.chain` walks what the artifact holds and checks it against the
-    artifact's own stated count and its own `FOLLOWS` links, so on a real file a
-    truncation is caught three times over — which is why the test above cannot
-    produce this state without dismantling the artifact. The state is still worth
-    guarding: the number of records the *run emitted* is the only one that does
-    not come from the file, and a walk that came back verified over fewer than
-    that has verified a record with something missing from it. Fed directly,
-    because a check is a function and this is the input it must say no to.
-    """
+    """Why the emitted lengths are in this predicate and not just `VERIFIED`."""
     curve, _, _ = attested
     truth = curve.truth
     spec = next(q for q in bench.RESOLUTION_QUERIES if q.name == "verify_chain")
@@ -2516,8 +1934,6 @@ def test_a_chain_that_verified_over_a_short_record_is_still_a_disagreement(
     )
     assert check.verdict == DISAGREE
     assert "truncated" in check.detail
-    # And the whole record, verified, is the control: without it the assertion
-    # above would hold for a check that disagreed with everything.
     whole = dataclasses.replace(
         short,
         chain=(
@@ -2540,13 +1956,7 @@ def test_a_chain_that_verified_over_a_short_record_is_still_a_disagreement(
 def test_the_chain_walked_without_a_key_is_not_a_chain_that_verified(
     attested,
 ) -> None:
-    """A MAC nobody checked is unchecked, not valid.
-
-    `reg.chain.verify_chain(conn, None)` comes back COULD-NOT-EVALUATE with its
-    links walked, and this check must carry that through rather than scoring the
-    record counts it can still see. It is the same rule as everywhere else here,
-    applied to the one question that takes a key.
-    """
+    """A MAC nobody checked is unchecked, not valid."""
     curve, _, views = attested
     answers = bench.answers_at_level(
         views[bench.TRANSITION_LEVEL],
@@ -2567,14 +1977,7 @@ def test_the_chain_walked_without_a_key_is_not_a_chain_that_verified(
 
 
 def test_the_per_frame_view_does_not_duplicate_the_record_edges(attested) -> None:
-    """The per-frame expansion restates relationships, not records.
-
-    A `DECLARED` edge spans a validity window and a `FOLLOWS` edge links two
-    records; neither asserts anything "at every frame", so expanding them would
-    return one declaration 26 times and make the per-frame level look like it
-    answers `declared_bound` wrongly — a finding about this view's construction
-    wearing the label of a finding about resolution.
-    """
+    """The per-frame expansion restates relationships, not records."""
     counts = {}
     for level in (bench.TRANSITION_LEVEL, bench.PER_FRAME_LEVEL):
         conn = store.connect(attested[2][level])
@@ -2591,8 +1994,6 @@ def test_the_per_frame_view_does_not_duplicate_the_record_edges(attested) -> Non
         assert counts[bench.PER_FRAME_LEVEL].get(record_edge, 0) == counts[
             bench.TRANSITION_LEVEL
         ].get(record_edge, 0), record_edge
-    # And the relationship edges *are* expanded, or the assertion above would
-    # hold for a view that expanded nothing at all.
     assert (
         counts[bench.PER_FRAME_LEVEL]["SEPARATION"]
         > counts[bench.TRANSITION_LEVEL]["SEPARATION"]
@@ -2600,21 +2001,13 @@ def test_the_per_frame_view_does_not_duplicate_the_record_edges(attested) -> Non
 
 
 def test_the_measurement_keyring_is_a_function_of_the_seed(tmp_path: Path) -> None:
-    """Same seed, same key material; different seed, different (rule 2).
-
-    The curve's artifact has to be byte-reproducible, which a keyring from OS
-    entropy would prevent. What this must not become is a keyring shared across
-    seeds — key material that does not vary with the run is one step closer to
-    looking like a real one.
-    """
+    """Same seed, same key material; different seed, different (rule 2)."""
     a = bench.measurement_keyring(0)
     b = bench.measurement_keyring(0)
     other = bench.measurement_keyring(1)
     material = lambda k: tuple(key.material for key in k.keys)  # noqa: E731
     assert material(a) == material(b)
     assert material(a) != material(other)
-    # Both roles, and they are not the same bytes: one key doing both jobs would
-    # make the two chains forgeable from each other even in a measurement.
     assert len({key.material for key in a.keys}) == 2
     with pytest.raises(BenchError, match="must be an int"):
         bench.measurement_keyring(0.5)  # type: ignore[arg-type]
@@ -2624,12 +2017,7 @@ def test_the_measurement_keyring_is_a_function_of_the_seed(tmp_path: Path) -> No
 
 
 def test_every_supported_question_is_in_exactly_one_bucket() -> None:
-    """The denominator is the whole supported set, with no question named twice.
-
-    Coverage as a fraction is only meaningful if the denominator is the document
-    it claims to be counting. A duplicate row would make the fraction wrong in
-    the flattering direction.
-    """
+    """The denominator is the whole supported set, with no question named twice."""
     names = [q.name for q in bench.SUPPORTED_QUESTIONS]
     assert len(names) == len(set(names)) == 9
     assert all(
@@ -2644,8 +2032,7 @@ def test_every_supported_question_is_in_exactly_one_bucket() -> None:
 
 
 def test_a_priced_question_is_one_the_table_actually_asks() -> None:
-    """A `PRICED` row nobody asks is the omission this block exists to prevent,
-    wearing the label of its own fix."""
+    """A `PRICED` row nobody asks is the omission this block exists to prevent,"""
     asked = {q.name for q in bench.RESOLUTION_QUERIES}
     for question in bench.SUPPORTED_QUESTIONS:
         if question.status == bench.PRICED:
@@ -2668,8 +2055,7 @@ def test_an_excluded_question_carries_a_reason_and_is_not_a_pass() -> None:
 
 
 def test_the_report_states_coverage_as_a_fraction_of_the_supported_set() -> None:
-    """Five silently-omitted questions under a row reading AGREE reads as full
-    coverage, so the fraction and every exclusion are in the report itself."""
+    """Five silently-omitted questions under a row reading AGREE reads as full"""
     report = render([], sensor_multiplier=None, resolution=_curve(), **_RENDER_ARGS)
     priced, total = bench.coverage()
     assert f"**{priced} of {total}**" in report
@@ -2678,18 +2064,12 @@ def test_the_report_states_coverage_as_a_fraction_of_the_supported_set() -> None
         if question.status == bench.EXCLUDED:
             assert question.reason.split(".")[0][:40] in report, question.name
     assert bench.EXCLUDED in report
-    # The two Retained clauses that are not questions are mentioned rather than
-    # silently left out of the denominator.
     for clause, _ in bench.RETAINED_CLAUSES_NOT_IN_THE_QUESTION_SET:
         assert clause in report
 
 
 def test_the_report_says_what_each_level_loses(attested) -> None:
-    """The 12x is only a finding with a price attached, so the price is a column.
-
-    Measured rather than hand-built: what has to appear is the name of a question
-    a real level really loses, and a fabricated point could carry any name at all.
-    """
+    """The 12x is only a finding with a price attached, so the price is a column."""
     curve, _, _ = attested
     report = render([], sensor_multiplier=None, resolution=curve, **_RENDER_ARGS)
     assert "what you lose" in report
@@ -2704,12 +2084,7 @@ def test_the_report_says_what_each_level_loses(attested) -> None:
 
 
 def test_the_layer_a_finding_is_stated_rather_than_left_to_be_inferred() -> None:
-    """Both branches, because the report has to say something either way.
-
-    "The certifiable layer is retained in full at every level" is a result, and
-    so is "it is not, and here is where it is lost". Four identical rows of
-    verdicts are neither.
-    """
+    """Both branches, because the report has to say something either way."""
     intact = _curve()
     assert intact.layer_a_is_resolution_independent
     report = render([], sensor_multiplier=None, resolution=intact, **_RENDER_ARGS)
@@ -2734,8 +2109,7 @@ def test_the_layer_a_finding_is_stated_rather_than_left_to_be_inferred() -> None
 
 
 def test_a_curve_with_no_record_stream_claims_nothing_about_layer_a() -> None:
-    """Absence is reported as absence. A curve that measured no Layer A has not
-    shown that Layer A survives coarsening — it has shown nothing about it."""
+    """Absence is reported as absence. A curve that measured no Layer A has not"""
     curve = _curve(truth=bench.GroundTruth(0.2, 1.0, (1.0,), ((0.0, 0.2),), True, None))
     assert not curve.layer_a_is_resolution_independent
     assert curve.attestation_counts == {
@@ -2749,13 +2123,7 @@ def test_a_curve_with_no_record_stream_claims_nothing_about_layer_a() -> None:
 
 
 def test_the_report_prints_the_record_parameterisation(attested) -> None:
-    """Which replan rate, horizon and watchdog produced these record counts.
-
-    Every one of the three decides how much of the fault taxonomy can fire at
-    all, so a table of record counts that did not say which values produced them
-    would be a measurement nobody could reproduce — and the keyring line is there
-    so nobody reads the chain column as a verified provenance.
-    """
+    """Which replan rate, horizon and watchdog produced these record counts."""
     curve, _, _ = attested
     report = render([], sensor_multiplier=None, resolution=curve, **_RENDER_ARGS)
     assert f"{curve.replan_interval_s} s" in report
@@ -2765,48 +2133,20 @@ def test_the_report_prints_the_record_parameterisation(attested) -> None:
         assert f"{count:,}" in report, name
 
 
-# --------------------------------------------------------------------------
-# THE CONTROL RATE (issue #68).
-#
-# THE TESTS THIS SECTION EXISTS FOR: `test_the_verdict_count_is_one_per_commanded
-# _action_and_the_declarations_are_not` and the two document checks under
-# "Drift". The finding this section was written against is a headline retention
-# figure that is **linear in a parameter no document named**: enforcement emits
-# one verdict and one chain record per commanded action, so the level that
-# carries Claim 1 scales with the control rate, and this simulator runs at 50 Hz
-# while a real manipulator loop runs at 1 kHz.
-#
-# So there are three kinds of test here. The arithmetic of a rate ladder, worked
-# by hand and refused where it would have to round. The mechanism, asserted as an
-# invariant rather than as a byte count — verdicts track the frame count, and the
-# declarations, whose interval is wall-clock, do not. And a check that the
-# published figures and the rate they were measured at cannot drift apart, fed
-# the condition it guards against.
-# --------------------------------------------------------------------------
-
-
 def test_the_base_rate_is_the_fixture_rate_and_is_not_restated() -> None:
-    """50 Hz, derived from `reg.scenarios.DEFAULT_DT` rather than typed here.
-
-    A literal `50.0` in `reg.bench` would be a second definition of the frame
-    period, and the two would drift the first time either moved — which is the
-    shape of the bug this whole section is about.
-    """
+    """50 Hz, derived from `reg.scenarios.DEFAULT_DT` rather than typed here."""
     assert bench.BASE_CONTROL_RATE_HZ == 1.0 / scenarios.DEFAULT_DT
 
 
 def test_frames_at_rate_is_the_duration_in_control_steps() -> None:
-    """Hand-worked. 59.98 s is 2,999 steps at 50 Hz and 59,980 at 1 kHz, and a
-    run is one frame longer than it has steps."""
+    """Hand-worked. 59.98 s is 2,999 steps at 50 Hz and 59,980 at 1 kHz, and a"""
     assert bench.frames_at_rate(50.0, 59.98) == 3_000
     assert bench.frames_at_rate(1_000.0, 59.98) == 59_981
     assert bench.frames_at_rate(100.0, 1.0) == 101
 
 
 def test_a_rate_that_does_not_divide_the_run_is_refused() -> None:
-    """**The negative test.** Rounding would give one row of the table a
-    different run length from the others, and the study holds the run length
-    still so that the rate is the only thing that differs."""
+    """**The negative test.** Rounding would give one row of the table a"""
     with pytest.raises(BenchError, match="not a whole number"):
         bench.frames_at_rate(3.0, 0.58)
 
@@ -2823,12 +2163,7 @@ def test_a_rate_or_duration_that_is_not_a_measurement_is_refused(
 
 
 def test_the_base_rate_row_is_the_published_curve_and_not_something_near_it() -> None:
-    """**The anchoring invariant.** The duration the study holds constant is the
-    published curve's own length, so its base-rate row is that curve re-run under
-    the same seed and parameters rather than a second measurement of something
-    nearby. Without this the ladder would be internally comparable and comparable
-    with nothing else — and what the study exists to answer is what the
-    *published* figures do at 1 kHz."""
+    """**The anchoring invariant.** The duration the study holds constant is the"""
     run_seconds = bench.control_rate_run_seconds(bench.RESOLUTION_FRAME_COUNT)
     assert run_seconds == (bench.RESOLUTION_FRAME_COUNT - 1) * scenarios.DEFAULT_DT
     assert (
@@ -2844,8 +2179,7 @@ def test_a_run_with_no_frame_period_has_no_duration_to_hold_constant() -> None:
 
 @pytest.mark.parametrize("raw", ["50", "1000", ""])
 def test_one_rate_is_not_a_ladder_at_the_cli(raw: str) -> None:
-    """A single rate is the ordinary resolution curve. A section headed with a
-    comparison and holding one row would be read as the comparison."""
+    """A single rate is the ordinary resolution curve. A section headed with a"""
     with pytest.raises(argparse.ArgumentTypeError):
         bench._rates(raw)
 
@@ -2857,16 +2191,10 @@ def test_a_ladder_that_is_not_a_ladder_is_refused_at_the_cli(raw: str) -> None:
 
 
 def test_the_cli_has_no_default_control_rate() -> None:
-    """**No default, and there must not be one** (AGENTS.md, and the whole point
-    of issue #68). The rate is exactly the parameter that went unstated under
-    every published retention figure; a ladder this flag picked for itself would
-    restate the problem one level down."""
+    """**No default, and there must not be one** (AGENTS.md, and the whole point"""
     assert bench._parser().get_default("control_rate_hz") is None
 
 
-#: Two rates an order apart, over a run short enough to build twice inside a
-#: test. Not golden: every assertion below is about how the two points differ,
-#: never about what either one measures.
 _LADDER_FRAMES = 30
 _LADDER_RATES = (50.0, 250.0)
 
@@ -2888,14 +2216,7 @@ def rate_ladder(tmp_path_factory) -> tuple[bench.ControlRatePoint, ...]:
 def test_the_study_holds_the_run_duration_still_and_moves_the_frame_count(
     rate_ladder,
 ) -> None:
-    """The design of the experiment, asserted rather than described.
-
-    Two rates cannot share both a duration and a frame count. It is the frame
-    count that moves, because holding *it* still instead would compare a minute
-    of robot time against seconds of it — measuring how the fixed schema cost
-    amortises, which is what `--scaling` is for, inside a table whose only
-    variable is supposed to be the rate.
-    """
+    """The design of the experiment, asserted rather than described."""
     durations = {round(p.run_seconds, 9) for p in rate_ladder}
     assert len(durations) == 1, f"the run length moved between rates: {durations}"
     assert [p.rate_hz for p in rate_ladder] == sorted(_LADDER_RATES)
@@ -2908,15 +2229,7 @@ def test_the_study_holds_the_run_duration_still_and_moves_the_frame_count(
 def test_the_verdict_count_is_one_per_commanded_action_and_the_declarations_are_not(
     rate_ladder,
 ) -> None:
-    """**THE TEST THIS ISSUE EXISTS FOR.** The mechanism, as an invariant.
-
-    Enforcement adjudicates every commanded action, so the verdict count *is* the
-    frame count and scales with the rate. The policy replans on a wall-clock
-    interval, so its declaration count does not move at all when the rate does.
-    That asymmetry is why the retention figure is linear in the control rate, and
-    it is asserted here rather than left to be read off a table of byte counts —
-    a byte count that stopped scaling would look like an improvement.
-    """
+    """**THE TEST THIS ISSUE EXISTS FOR.** The mechanism, as an invariant."""
     declarations = {p.curve.attestation_counts["declarations"] for p in rate_ladder}
     assert len(declarations) == 1, (
         f"the declaration count moved with the control rate: {declarations}. The "
@@ -2935,9 +2248,7 @@ def test_the_verdict_count_is_one_per_commanded_action_and_the_declarations_are_
 
 
 def test_the_records_retained_grow_with_the_rate_at_every_level(rate_ladder) -> None:
-    """The record layer is not coarsened by any resolution level, so the row
-    count rises with the rate at all three — including the coarsest, which is the
-    one docs/plan.md Claim 1 leads with."""
+    """The record layer is not coarsened by any resolution level, so the row"""
     low, high = rate_ladder[0], rate_ladder[-1]
     for level in bench.RESOLUTION_LEVELS:
         assert high.level(level).records > low.level(level).records, level
@@ -2953,8 +2264,7 @@ def test_rate_multiple_is_arithmetic_between_two_measured_points(rate_ladder) ->
 
 
 def test_one_point_is_not_a_multiple(rate_ladder) -> None:
-    """The negative: a ratio needs two measurements, and one that quietly
-    returned 1.0x would read as 'the rate costs nothing'."""
+    """The negative: a ratio needs two measurements, and one that quietly"""
     with pytest.raises(BenchError, match="two measured rates"):
         bench.rate_multiple(rate_ladder[:1], bench.OCCURRENCE_LEVEL)
     with pytest.raises(BenchError, match="measure how the figure"):
@@ -2981,13 +2291,7 @@ def test_a_repeated_rate_is_one_row_printed_twice(tmp_path: Path) -> None:
 
 
 def test_a_level_that_stopped_answering_at_a_high_rate_is_not_hidden(rate_ladder) -> None:
-    """A cheaper artifact that stopped answering is not a cheaper artifact.
-
-    Every level at every rate carries a verdict and the questions it lost, and
-    `COULD-NOT-EVALUATE` never resolves to `AGREE`. This asserts the *shape* —
-    that the report cannot show a byte count without the verdict beside it —
-    rather than which verdict this fixture happens to produce.
-    """
+    """A cheaper artifact that stopped answering is not a cheaper artifact."""
     report = render([], sensor_multiplier=None, control_rates=rate_ladder, **_RENDER_ARGS)
     assert "## What the control rate costs" in report
     assert "what you lose" in report
@@ -3004,8 +2308,7 @@ def test_a_level_that_stopped_answering_at_a_high_rate_is_not_hidden(rate_ladder
 def test_the_report_states_the_rate_every_number_in_it_was_measured_at(
     rate_ladder,
 ) -> None:
-    """The fix for the finding, in the report itself: no byte count appears
-    without the control rate that produced it stated in the same section."""
+    """The fix for the finding, in the report itself: no byte count appears"""
     report = render([], sensor_multiplier=None, control_rates=rate_ladder, **_RENDER_ARGS)
     for point in rate_ladder:
         assert bench._rate_text(point.rate_hz) in report
@@ -3015,8 +2318,7 @@ def test_the_report_states_the_rate_every_number_in_it_was_measured_at(
 def test_a_report_with_no_control_rate_ladder_carries_no_such_section(
     attested,
 ) -> None:
-    """Absent, not empty — the same rule the scaling and resolution sections
-    follow."""
+    """Absent, not empty — the same rule the scaling and resolution sections"""
     curve, _, _ = attested
     report = render([], sensor_multiplier=None, resolution=curve, **_RENDER_ARGS)
     assert "## What the control rate costs" not in report
@@ -3025,15 +2327,11 @@ def test_a_report_with_no_control_rate_ladder_carries_no_such_section(
 def test_the_resolution_table_states_the_control_rate_it_was_measured_at(
     attested,
 ) -> None:
-    """**The single-curve half of the fix.** `--resolution` on its own now says
-    which rate its figures assume; before issue #68 nothing did, in this report
-    or in any document."""
+    """**The single-curve half of the fix.** `--resolution` on its own now says"""
     curve, _, _ = attested
     report = render([], sensor_multiplier=None, resolution=curve, **_RENDER_ARGS)
     assert "control rate" in report
     assert bench._rate_text(1.0 / curve.frame_period_s) in report
-    # "moves with this", not "linear in this": the record layer is linear in the
-    # rate and the file is not, and the ladder measures the gap (issue #116).
     assert "moves with this" in report
     assert "linear in this" not in report
 
@@ -3074,31 +2372,10 @@ def test_cli_control_rate_writes_the_ladder(tmp_path: Path) -> None:
     assert str(tmp_path) not in report
 
 
-# --------------------------------------------------------------------------
-# DRIFT: a retention figure and the rate it was measured at (issue #68).
-#
-# The check is cheap and it is the one that would have caught this issue. Every
-# published bytes/hour figure is linear in the control rate, so a document that
-# quotes one without naming the rate is quoting a number that cannot be
-# reproduced or compared — and both documents did exactly that for three
-# milestones while nothing failed, because prose does not fail.
-#
-# Scope (issue #78): every document under `docs/`, discovered by glob rather
-# than listed by hand. #68 scoped this to the two documents it owned and said so;
-# `docs/sufficiency.md` and `docs/prior-art.md` then quoted the same figures to
-# the weaker standard for three milestones, which is the defect repeating one
-# level up — a hand-maintained roster drifts exactly the way the prose did. A
-# document that quotes no artifact-side figure comes back COULD-NOT-EVALUATE and
-# is not a pass, and `test_the_documents_that_carry_figures_are_the_ones_expected`
-# is what stops that third verdict from becoming a place to hide.
-# --------------------------------------------------------------------------
-
 REPO = Path(__file__).resolve().parent.parent
 
-#: A retention figure: `60.05 MB/h`, `3.8 MB/hour`, `1.14 GB/h`.
 PER_HOUR = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(?:[kMGT]?B)/h(?:our)?\b")
 
-#: A control rate: `50 Hz`, `1 kHz`, `1,000 Hz`.
 RATE = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(k?)Hz\b")
 
 
@@ -3120,26 +2397,7 @@ def _rates_hz(text: str) -> set[float]:
 
 
 def rate_is_stated_with_the_figure(text: str) -> tuple[str, list[str]]:
-    """Verdict on whether every retention figure names the rate it assumes.
-
-    **What it checks.** A section naming one of `reg.bench.RESOLUTION_LEVELS` is
-    a section about this artifact's retention cost. Every paragraph of one that
-    quotes a per-hour figure has to name the base control rate *in that
-    paragraph* — a rate three paragraphs away is not a rate a reader of the
-    figure sees.
-
-    **What it deliberately does not check.** A per-hour figure in a section that
-    names no resolution level is a figure about something else — the sensor-log
-    rates in `docs/sensor-baseline.md`'s sources are not linear in this
-    simulator's control rate, and demanding one there would be noise. And it
-    cannot check that the prose around a figure is honest; a reviewer still has
-    to do that.
-
-    Three-valued, and the third does not resolve to the first: a document with no
-    artifact-side retention figure is `COULD-NOT-EVALUATE`, because deleting the
-    figures is how a check of this shape would otherwise be defeated. Returns the
-    verdict and the offending figures.
-    """
+    """Verdict on whether every retention figure names the rate it assumes."""
     checked = 0
     missing: list[str] = []
     for section in _sections(text):
@@ -3157,18 +2415,8 @@ def rate_is_stated_with_the_figure(text: str) -> tuple[str, list[str]]:
     return (DISAGREE if missing else AGREE), missing
 
 
-#: Every document in `docs/`, in a stable order. Globbed, not listed: the
-#: document added next milestone is inside this check on the day it is written,
-#: which is the property #68's hand-written pair of names did not have.
 DOCS = sorted(path.name for path in (REPO / "docs").glob("*.md"))
 
-#: The documents that carry an artifact-side retention figure today. Pinned so
-#: that deleting the figures — the one way a check of this shape is defeated
-#: without anything going red — moves a document out of this set and fails.
-# `retention.md` joined this set on 2026-08-31, when Claim 1's measurement record
-# was extracted into it. `plan.md` stayed: it leads with the derived six-month
-# total, so it publishes the `bytes/hour` that total is derived from, and a
-# document that quotes the figure has to name the rate it is linear in.
 DOCS_WITH_RETENTION_FIGURES = frozenset(
     {"plan.md", "retention.md", "prior-art.md", "sensor-baseline.md", "sufficiency.md"}
 )
@@ -3176,18 +2424,7 @@ DOCS_WITH_RETENTION_FIGURES = frozenset(
 
 @pytest.mark.parametrize("doc", DOCS)
 def test_every_published_retention_figure_names_the_control_rate(doc: str) -> None:
-    """**THE DOCUMENT CHECK THIS ISSUE EXISTS FOR.**
-
-    A figure that is linear in an unstated parameter is not a measured figure.
-    The rate compared against is `reg.bench.BASE_CONTROL_RATE_HZ`, which is
-    derived from `reg.scenarios.DEFAULT_DT` — so re-parameterising the fixture
-    and leaving the documents alone fails here rather than in six months.
-
-    Every document in `docs/`, since issue #78. One that quotes no artifact-side
-    figure is COULD-NOT-EVALUATE here — permitted, because there is nothing in it
-    to be wrong about, and pinned by the roster test below so that "nothing to
-    check" cannot become the state of a document that used to have figures.
-    """
+    """**THE DOCUMENT CHECK THIS ISSUE EXISTS FOR.**"""
     verdict, missing = rate_is_stated_with_the_figure(
         (REPO / "docs" / doc).read_text(encoding="utf-8")
     )
@@ -3201,16 +2438,7 @@ def test_every_published_retention_figure_names_the_control_rate(doc: str) -> No
 
 
 def test_the_documents_that_carry_figures_are_the_ones_expected() -> None:
-    """**SILENCE IS NOT A PASS, AT THE CORPUS LEVEL.**
-
-    The test above is satisfied by a document with no figures in it, so on its
-    own it would go green if every figure in the repository were deleted — or if
-    the glob matched nothing at all and it ran zero cases. This names which
-    documents are supposed to have something to check. It fails in both
-    directions and both are worth a look: a document that lost its figures, and
-    one that gained them (which is a new publication site for a rate-linear
-    number, not a problem — add it here once its figures name the rate).
-    """
+    """**SILENCE IS NOT A PASS, AT THE CORPUS LEVEL.**"""
     carrying = {
         doc
         for doc in DOCS
@@ -3229,8 +2457,7 @@ def test_the_documents_that_carry_figures_are_the_ones_expected() -> None:
 
 
 def test_a_retention_figure_with_no_rate_beside_it_is_caught() -> None:
-    """**The negative test.** This is the exact shape issue #68 was filed about:
-    a measured figure, published, with nothing saying what it is linear in."""
+    """**The negative test.** This is the exact shape issue #68 was filed about:"""
     verdict, missing = rate_is_stated_with_the_figure(
         "## Sensitivity\n\nThe occurrence level costs 60.05 MB/h.\n"
     )
@@ -3239,8 +2466,7 @@ def test_a_retention_figure_with_no_rate_beside_it_is_caught() -> None:
 
 
 def test_a_rate_stated_in_another_paragraph_does_not_cover_this_one() -> None:
-    """Proximity is the point. A rate named at the top of a long section is not
-    a rate a reader of the figure five paragraphs down ever sees."""
+    """Proximity is the point. A rate named at the top of a long section is not"""
     verdict, _ = rate_is_stated_with_the_figure(
         "## Retention\n\nThe fixture runs at 50 Hz.\n\n"
         "The occurrence level costs 60.05 MB/h.\n"
@@ -3257,8 +2483,7 @@ def test_a_rate_stated_in_another_section_does_not_cover_this_one() -> None:
 
 
 def test_the_wrong_rate_beside_the_figure_is_caught() -> None:
-    """A paragraph that names 1 kHz and quotes a figure measured at 50 Hz is
-    worse than one that names no rate at all."""
+    """A paragraph that names 1 kHz and quotes a figure measured at 50 Hz is"""
     verdict, missing = rate_is_stated_with_the_figure(
         "## Retention\n\nAt 1 kHz the occurrence level costs 60.05 MB/h.\n"
     )
@@ -3275,9 +2500,7 @@ def test_a_rate_beside_the_figure_passes() -> None:
 
 
 def test_a_rate_in_the_heading_of_the_table_that_carries_the_figures_covers_them() -> None:
-    """The form `docs/sufficiency.md`'s curve now uses, so the shape of that fix
-    is pinned rather than assumed: a markdown table is one paragraph, and a rate
-    in its column heading is a rate a reader of every figure under it sees."""
+    """The form `docs/sufficiency.md`'s curve now uses, so the shape of that fix"""
     verdict, missing = rate_is_stated_with_the_figure(
         "### The measured curve\n\n"
         "| level | bytes/hour @ 50 Hz |\n|---|---|\n"
@@ -3287,8 +2510,7 @@ def test_a_rate_in_the_heading_of_the_table_that_carries_the_figures_covers_them
 
 
 def test_a_rate_in_a_neighbouring_table_does_not_cover_the_figures() -> None:
-    """And the negative half of the same shape: two tables are two paragraphs,
-    so a parameter block above the curve does not qualify the curve."""
+    """And the negative half of the same shape: two tables are two paragraphs,"""
     verdict, missing = rate_is_stated_with_the_figure(
         "### The measured curve\n\n"
         "| parameter | value |\n|---|---|\n| control rate | 50 Hz |\n\n"
@@ -3306,24 +2528,13 @@ def test_a_rate_in_a_neighbouring_table_does_not_cover_the_figures() -> None:
     ],
 )
 def test_nothing_to_check_is_not_a_pass(text: str) -> None:
-    """Silence is could-not-evaluate, and so is a per-hour figure that is not
-    about this artifact at all — a sensor rate is not linear in this
-    simulator's control rate, and counting it as a pass would let the artifact
-    figures be deleted while the check stayed green."""
+    """Silence is could-not-evaluate, and so is a per-hour figure that is not"""
     verdict, _ = rate_is_stated_with_the_figure(text)
     assert verdict == COULD_NOT_EVALUATE
 
 
 def test_the_control_rate_report_is_deterministic(tmp_path: Path) -> None:
-    """Same seed, same ladder, same report (rule 2). CI compares two runs.
-
-    The rate is the one thing this study varies, and it varies it by handing
-    `reg.scenarios.long_run` a different `dt` — so the two runs below differ in
-    nothing at all and the whole report, tables and verdicts, has to come back
-    byte for byte. Rendered rather than compared as byte counts, for the reason
-    `test_the_curve_is_deterministic` gives: identical sizes are not identical
-    artifacts.
-    """
+    """Same seed, same ladder, same report (rule 2). CI compares two runs."""
     args = [
         "--control-rate-hz",
         "50,100",
@@ -3349,51 +2560,16 @@ def test_the_control_rate_report_is_deterministic(tmp_path: Path) -> None:
     assert reports[0] == reports[1]
 
 
-# --------------------------------------------------------------------------
-# RUNNING SCENARIOS CONCURRENTLY (issue #74).
-#
-# The benchmark used one of six cores and numpy's five OpenBLAS worker threads
-# slept through the run; `--jobs N` measures the per-scenario table N processes
-# at a time. Everything below exists because the risk in that change is not that
-# it is slow — it is that it is quietly non-reproducible, in a project whose
-# whole argument is reproducibility.
-#
-# Three properties, and each is tested against the condition it guards against:
-#
-# 1. Results are assembled in submission order. The test forces the *opposite*
-#    completion order and asserts it made no difference — and asserts the
-#    completion order really was reversed, so it cannot pass by the tasks having
-#    happened to finish in order.
-# 2. A parallel report is byte-identical to the serial one at the same seed, and
-#    to a second parallel run. That is the acceptance criterion, and the third
-#    comparison is the one that would catch a seed reaching somewhere it should
-#    not.
-# 3. The flag refuses the two combinations where it would mislead: with the
-#    wall-clock columns on (contended timings are not the published serial
-#    ones), and with nothing selected for it to apply to.
-# --------------------------------------------------------------------------
-
 _PARALLEL_SCENARIOS = ("near_miss", "contact")
 
 
 def _thread_pool(jobs: int) -> concurrent.futures.Executor:
-    """An executor a test can drive. Threads, so the tasks share the closures
-    and events the test uses to control what finishes when."""
+    """An executor a test can drive. Threads, so the tasks share the closures"""
     return concurrent.futures.ThreadPoolExecutor(max_workers=jobs)
 
 
 def test_results_come_back_in_submission_order_not_completion_order() -> None:
-    """The determinism property of `--jobs`, tested by violating its premise.
-
-    The four tasks are wired to finish in exactly reverse order — task i waits
-    on its own event and releases task i-1 — so a `_in_submission_order` that
-    had been rewritten around `concurrent.futures.as_completed` would return
-    [3, 2, 1, 0] and this test would fail. `completed` is asserted first: if the
-    tasks had finished in submission order after all, the second assertion would
-    hold for a reason that says nothing.
-
-    No sleeps, so the ordering is forced rather than raced for.
-    """
+    """The determinism property of `--jobs`, tested by violating its premise."""
     n = 4
     events = [threading.Event() for _ in range(n)]
     completed: list[int] = []
@@ -3422,12 +2598,7 @@ def test_results_come_back_in_submission_order_not_completion_order() -> None:
 
 
 def test_a_worker_that_raised_is_not_a_result() -> None:
-    """A scenario that failed is not a scenario that measured something.
-
-    The exception comes back out of the parallel path the way it would out of
-    the serial loop, rather than becoming a `None` row that the report would
-    render as a measurement.
-    """
+    """A scenario that failed is not a scenario that measured something."""
 
     def boom() -> int:
         raise BenchError("the third scenario could not be built")
@@ -3447,13 +2618,7 @@ def test_no_worker_is_not_a_pool() -> None:
 
 
 def test_the_serial_and_parallel_paths_pass_the_same_arguments(tmp_path: Path) -> None:
-    """`run_scenarios` measures the same thing either way, in the same order.
-
-    Compared as `ScenarioResult`s rather than as a rendered report, so a
-    difference in any byte count, row count or answer shows up as itself. The
-    scenario names are asserted in order too: two results that agree on every
-    number but arrived transposed would still be a report with the wrong rows.
-    """
+    """`run_scenarios` measures the same thing either way, in the same order."""
     common = dict(
         seed=0,
         horizon=_FAST["horizon"],
@@ -3489,14 +2654,7 @@ def test_the_serial_and_parallel_paths_pass_the_same_arguments(tmp_path: Path) -
 
 
 def test_a_parallel_report_is_byte_identical_to_the_serial_one(tmp_path: Path) -> None:
-    """The issue's acceptance criterion, at a size a test can afford.
-
-    Three reports through the real CLI and the real process pool: one serial,
-    two parallel. All three must be the same bytes. The third comparison is the
-    one the issue says is load-bearing — two parallel runs agreeing with each
-    other but not with the serial run would mean concurrency had reached a
-    figure, and only this comparison would say so.
-    """
+    """The issue's acceptance criterion, at a size a test can afford."""
     args = [
         *[a for name in _PARALLEL_SCENARIOS for a in ("--scenario", name)],
         "--horizon",
@@ -3509,8 +2667,6 @@ def test_a_parallel_report_is_byte_identical_to_the_serial_one(tmp_path: Path) -
         str(_FAST["substep_dt"]),
         "--seed",
         "0",
-        # Required with --jobs, and the reason the comparison can be exact:
-        # the wall-clock columns are the only fields two runs may differ in.
         "--no-timings",
     ]
     reports = []
@@ -3534,10 +2690,7 @@ def test_a_parallel_report_is_byte_identical_to_the_serial_one(tmp_path: Path) -
 
 
 def test_the_cli_has_no_default_job_count() -> None:
-    """AGENTS.md: never invent a default. The worker count is a property of the
-    machine, so a benchmark that picked one would print a wall-clock figure
-    nobody could reproduce elsewhere — and the serial path has to stay reachable
-    for the comparison the wall-clock table is made of."""
+    """AGENTS.md: never invent a default. The worker count is a property of the"""
     args = bench._parser().parse_args(["--all", "--out", "x.md"])
     assert args.jobs is None
 
@@ -3554,15 +2707,7 @@ def test_a_job_count_that_is_not_a_worker_count_is_refused(raw: str) -> None:
 def test_parallel_timings_are_refused_rather_than_quietly_contended(
     tmp_path: Path, capsys
 ) -> None:
-    """The negative test for the flag's one real hazard.
-
-    `graph`, `raw CSV` and `speedup` are medians of real elapsed time. Measured
-    while N scenarios share the machine they are not comparable with the
-    published serial figures, and a speedup whose two halves were measured under
-    different contention is not a ratio of anything. The issue's instruction is
-    "do not mix" — so the combination is refused, by name, rather than producing
-    a table that looks like the published one and is not.
-    """
+    """The negative test for the flag's one real hazard."""
     with pytest.raises(SystemExit) as exc:
         bench.main(
             ["--all", "--jobs", "2", "--out", str(tmp_path / "out.md")]
@@ -3576,10 +2721,7 @@ def test_parallel_timings_are_refused_rather_than_quietly_contended(
 
 
 def test_jobs_with_nothing_to_apply_it_to_is_refused(tmp_path: Path) -> None:
-    """`--scaling` and `--control-rate-hz` are not parallelised — their longest
-    rung is most of their work, so six cores buy ~1.4x and a new determinism
-    surface. A `--jobs` on such a run would do nothing at all, and silently
-    doing nothing is what the flag must not do."""
+    """`--scaling` and `--control-rate-hz` are not parallelised — their longest"""
     with pytest.raises(SystemExit) as exc:
         bench.main(
             [
@@ -3595,17 +2737,7 @@ def test_jobs_with_nothing_to_apply_it_to_is_refused(tmp_path: Path) -> None:
 
 
 def test_nothing_in_the_benchmark_reads_results_in_completion_order() -> None:
-    """The claim `_in_submission_order` makes about the rest of the file, checked.
-
-    `concurrent.futures.as_completed` is the one-line way to make this report
-    order-dependent, and it is the natural thing to reach for when adding a
-    second parallel section later — the ordering test above only covers the
-    function that exists today. Read out of the AST rather than grepped, so this
-    file's own prose about `as_completed` is not what it finds.
-
-    If a future caller genuinely needs completion order for something that is
-    not assembled into the report, this assertion is the place to record why.
-    """
+    """The claim `_in_submission_order` makes about the rest of the file, checked."""
     tree = ast.parse(Path(bench.__file__).read_text(encoding="utf-8"))
     used = [
         node
@@ -3622,30 +2754,8 @@ def test_nothing_in_the_benchmark_reads_results_in_completion_order() -> None:
     )
 
 
-# ==========================================================================
-# `bytes/hour` EXTRAPOLATES A SHORT RUN, AND EVERY SHAPE THAT PRINTS IT HAS TO
-# SAY SO (issue #116).
-#
-# `bytes_per_hour` is `size * 3600 / run_seconds`, so the artifact's fixed
-# schema-and-index cost is scaled to an hour alongside its per-frame cost. The
-# resolution table disclosed that; the control-rate ladder — whose most-quoted
-# number is a *ratio* between two of these figures, with the fixed term carried
-# at both ends and a different share of the file at each — did not, and neither
-# did the console summary. One disclosure travelling with one rendering of a
-# number is a disclosure a reader can be shown the number without.
-#
-# The check is over this module's own AST rather than over a rendered report,
-# because a rendered report only exercises the shapes a test happened to build.
-# The shape added next milestone is inside this check on the day it is written.
-# ==========================================================================
-
-#: The one function that turns a figure into text. Everything that prints a
-#: `bytes/hour` figure goes through it, which is what makes "every shape" a
-#: question the AST can answer.
 _FIGURE_RENDERER = "_bytes_per_hour_text"
 
-#: The constant carrying the disclosure. A shape is compliant if it names this,
-#: or calls a helper that does.
 _DISCLOSURE = "BYTES_PER_HOUR_EXTRAPOLATION"
 
 
@@ -3659,19 +2769,7 @@ def _names_used(node: ast.AST) -> set[str]:
 
 
 def bytes_per_hour_disclosure_verdict(source: str) -> tuple[str, list[str]]:
-    """Verdict on whether every shape printing `bytes/hour` discloses what it is.
-
-    A **shape** is a top-level function whose body renders a `bytes/hour` figure.
-    It is compliant if it names `BYTES_PER_HOUR_EXTRAPOLATION` itself or calls a
-    function that does — one level of indirection, which is what lets the two
-    disclosure helpers exist without every caller restating the sentence.
-
-    Three-valued, and the third is not a pass: a source with nothing that prints
-    the figure comes back `COULD-NOT-EVALUATE`, because renaming the renderer is
-    otherwise a way to make this check find nothing and go green.
-
-    Returns the verdict and the names of the offending shapes.
-    """
+    """Verdict on whether every shape printing `bytes/hour` discloses what it is."""
     tree = ast.parse(source)
     functions = {
         node.name: node
@@ -3698,11 +2796,6 @@ def bytes_per_hour_disclosure_verdict(source: str) -> tuple[str, list[str]]:
     return (DISAGREE if missing else AGREE), missing
 
 
-#: The report shapes that print a `bytes/hour` figure today. Pinned for the
-#: reason every roster in this repository is pinned: the check above is
-#: satisfied by a source with no shapes in it, so on its own it would go green
-#: if the figure stopped being published at all. A gain is fine and belongs
-#: here once it discloses; a loss means a publication site disappeared.
 BYTES_PER_HOUR_SHAPES = frozenset(
     {
         "_resolution_section",
@@ -3746,8 +2839,7 @@ def test_the_shapes_that_print_the_figure_are_the_ones_expected() -> None:
 
 
 def test_a_shape_that_prints_the_figure_with_no_disclosure_is_caught() -> None:
-    """**The negative test.** The exact shape issue #116 was filed about: a
-    figure printed, correctly, with nothing saying what it extrapolates."""
+    """**The negative test.** The exact shape issue #116 was filed about: a"""
     verdict, missing = bytes_per_hour_disclosure_verdict(
         "def _some_new_section(point):\n"
         "    return [_bytes_per_hour_text(point.bytes_per_hour)]\n"
@@ -3766,8 +2858,7 @@ def test_a_source_that_prints_no_figure_is_not_a_pass() -> None:
 
 
 def test_the_disclosure_line_says_the_same_thing_as_the_markdown() -> None:
-    """The console shape renders the constant rather than restating it, so the
-    two cannot drift into saying different things about one number."""
+    """The console shape renders the constant rather than restating it, so the"""
     line = bench._bytes_per_hour_disclosure_line(59.98)
     assert "extrapolates" in line and "overstates" in line
     assert "59.98 s" in line
@@ -3785,16 +2876,6 @@ def test_the_control_rate_ladder_discloses_the_extrapolation(rate_ladder) -> Non
     assert f"{rate_ladder[0].run_seconds:,.2f} s" in section
 
 
-# ==========================================================================
-# WHY THE BYTES GROW MORE SLOWLY THAN THE RATE (issue #116).
-#
-# The ladder's most-quoted result is that the occurrence level costs ~15.8x as
-# much per robot-hour for a 20x rate increase, and the cause published beside it
-# was a term far too small to produce it. The repair is not a better sentence:
-# it is `dbstat`, per table, at each rung, and the arithmetic that follows.
-# ==========================================================================
-
-
 def _has_dbstat(ladder) -> bool:
     return all(
         point.level(level).tables is not None
@@ -3804,12 +2885,7 @@ def _has_dbstat(ladder) -> bool:
 
 
 def test_every_level_carries_its_own_byte_attribution(rate_ladder) -> None:
-    """The measurement exists, per level, and sums to the file it describes.
-
-    `dbstat`'s per-table bytes sum to the file size less its free pages, so the
-    attribution is an attribution rather than a sample: it may be smaller than
-    the file and may never be larger.
-    """
+    """The measurement exists, per level, and sums to the file it describes."""
     if not _has_dbstat(rate_ladder):
         pytest.skip("this SQLite build has no dbstat virtual table")
     for point in rate_ladder:
@@ -3823,13 +2899,7 @@ def test_every_level_carries_its_own_byte_attribution(rate_ladder) -> None:
 def test_the_report_attributes_the_sublinearity_rather_than_asserting_it(
     rate_ladder,
 ) -> None:
-    """**THE TEST THE OTHER HALF OF ISSUE #116 EXISTS FOR.**
-
-    The section must name the tables the rate does not move, in bytes, and the
-    ratio the rest grew by. Asserted as shape and as arithmetic — the fixture's
-    two rates are 30 frames apart and which tables happen to freeze there is not
-    a property worth pinning.
-    """
+    """**THE TEST THE OTHER HALF OF ISSUE #116 EXISTS FOR.**"""
     if not _has_dbstat(rate_ladder):
         pytest.skip("this SQLite build has no dbstat virtual table")
     report = render([], sensor_multiplier=None, control_rates=rate_ladder, **_RENDER_ARGS)
@@ -3843,9 +2913,7 @@ def test_the_report_attributes_the_sublinearity_rather_than_asserting_it(
 def test_without_dbstat_the_cause_is_a_could_not_evaluate_and_not_a_story(
     rate_ladder,
 ) -> None:
-    """**The negative test.** Feed it the condition it guards against: an
-    artifact whose bytes cannot be attributed. The section must say the cause
-    is not established, and must not fall back to the plausible one."""
+    """**The negative test.** Feed it the condition it guards against: an"""
     blinded = tuple(
         dataclasses.replace(
             point,
@@ -3867,13 +2935,7 @@ def test_without_dbstat_the_cause_is_a_could_not_evaluate_and_not_a_story(
 
 
 def test_the_shortfall_is_an_identity_on_a_hand_worked_example() -> None:
-    """The arithmetic, on numbers a reader can check by eye.
-
-    Two tables, a 10x rate increase, one table that grew with the rate and one
-    that did not move at all. The entries sum to the total by construction and
-    that is the property: a decomposition with a remainder would let the largest
-    contributor be whatever the remainder was hiding.
-    """
+    """The arithmetic, on numbers a reader can check by eye."""
     per_table, total = bench.sublinearity_shortfall(
         {"scales": 100, "does not": 100}, {"scales": 1_000, "does not": 100}, 10.0
     )
@@ -3883,9 +2945,7 @@ def test_the_shortfall_is_an_identity_on_a_hand_worked_example() -> None:
 
 
 def test_a_table_that_grew_faster_than_the_rate_is_a_negative_contribution() -> None:
-    """Sublinearity is not assumed. A table that outgrew the rate reduces the
-    gap rather than being clipped to zero, and a whole artifact that outgrew it
-    comes back with a non-positive total."""
+    """Sublinearity is not assumed. A table that outgrew the rate reduces the"""
     per_table, total = bench.sublinearity_shortfall(
         {"greedy": 100}, {"greedy": 3_000}, 10.0
     )
@@ -3901,9 +2961,7 @@ def test_the_shortfall_refuses_a_multiple_that_is_not_one() -> None:
 
 
 def test_an_artifact_that_outgrew_the_rate_reports_no_shortfall(rate_ladder) -> None:
-    """**The other negative test.** The section must not narrate a sublinearity
-    that is not in the numbers: feed it a high-rate artifact that grew faster
-    than the rate and it has to say there is nothing to attribute."""
+    """**The other negative test.** The section must not narrate a sublinearity"""
     if not _has_dbstat(rate_ladder):
         pytest.skip("this SQLite build has no dbstat virtual table")
     inflated = list(rate_ladder)

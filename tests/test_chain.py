@@ -1,30 +1,4 @@
-"""The chain: canonical bytes, links, MACs, the two keys, and the walk over both.
-
-Most of this file is negative. That is the point of the phase — a chain whose
-tests only show that untouched records verify has demonstrated nothing, because
-a `verify` that returns VALID unconditionally would pass every one of them. So
-each mechanism is tested by breaking it: a mutated field, a swapped link, the
-wrong key, no key, a malformed MAC, a field that will not serialize.
-
-THE SECOND HALF OF THIS FILE IS THE SAME ARGUMENT ABOUT `verify_chain`
------------------------------------------------------------------------
-Issue #49. A tamper-evidence mechanism that has never been shown to detect
-tampering is exactly the check-that-cannot-fail AGENTS.md forbids, so the
-deliverable is not "an untampered artifact verifies" — that would pass for a
-walker that returns VERIFIED unconditionally. It is one test per way of altering
-a real artifact: a declaration field, a verdict field, a `mac`, a `prev_hash`, a
-deleted record, and a record altered *and re-signed* so its MAC verifies and the
-chain must break anyway. Plus the two states that are not findings: an empty
-artifact and an absent key are COULD-NOT-EVALUATE, never VERIFIED and never
-BROKEN.
-
-Those tests run against a **real artifact**, built by `reg.graph` from a real
-scenario with real signed records, because the thing being tested is a walk over
-what the builder actually writes — the record tables, the `FOLLOWS` edges and the
-`meta` counts. A hand-assembled SQLite file would test a shape nothing produces.
-`declared_violation` at a tenth of its frame rate is that artifact: 11
-declarations, 51 verdicts, under a second to build.
-"""
+"""The chain: canonical bytes, links, MACs, the two keys, and the walk over both."""
 
 from __future__ import annotations
 
@@ -104,9 +78,6 @@ SQUARE_WKB = envelope_wkb(Polygon([(0, 0), (1, 0), (1, 1), (0, 1)]))
 BIGGER_WKB = envelope_wkb(Polygon([(0, 0), (2, 0), (2, 1), (0, 1)]))
 
 
-# A record type of this module's own, so the chain can be tested without
-# depending on the shape of anything in declare.py — and so every supported
-# field type (None, bool, int, float, str, bytes) is exercised somewhere.
 @dataclasses.dataclass(frozen=True)
 class ToyRecord:
     SIGNING_ROLE = "enforcement"
@@ -153,19 +124,8 @@ def declaration(**overrides: object) -> Declaration:
     return Declaration(**base)  # type: ignore[arg-type]
 
 
-# --------------------------------------------------------------------------
-# Canonical serialization — the crux. A chain over a serialization that is not
-# canonical is a chain over nothing.
-# --------------------------------------------------------------------------
-
-
 def test_canonical_bytes_are_stable_in_a_fresh_process() -> None:
-    """Same record, same bytes, in another interpreter with another hash seed.
-
-    Not just across calls: `PYTHONHASHSEED` and dict ordering bite exactly once,
-    in the field, months later, when the auditor recomputes the chain. Same
-    discipline as `tests/test_envelope.py::test_hash_is_stable_in_a_fresh_process`.
-    """
+    """Same record, same bytes, in another interpreter with another hash seed."""
     script = textwrap.dedent(
         """
         import hashlib
@@ -205,12 +165,7 @@ def test_canonical_bytes_are_stable_in_a_fresh_process() -> None:
 
 
 def test_every_field_is_covered_by_the_signature() -> None:
-    """Changing any field but `mac` changes the preimage a MAC is taken over.
-
-    An invariant rather than a golden value: a field added to `Declaration`
-    later is covered by this test the day it is added, and one quietly excluded
-    from the serialization fails it.
-    """
+    """Changing any field but `mac` changes the preimage a MAC is taken over."""
     base = declaration()
     alternatives: dict[str, object] = {
         "declaration_id": "fixture-decl-00001",
@@ -233,11 +188,7 @@ def test_every_field_is_covered_by_the_signature() -> None:
 
 
 def test_the_mac_is_in_the_record_hash_but_not_in_its_own_preimage() -> None:
-    """The one asymmetry: a MAC cannot cover itself, but the chain covers it.
-
-    If the chain hashed the record without its MAC, one record's signature could
-    be swapped for another's without breaking a single link.
-    """
+    """The one asymmetry: a MAC cannot cover itself, but the chain covers it."""
     unsigned = declaration()
     signed = sign_declaration(unsigned, POLICY_KEY)
     assert signing_bytes(signed) == signing_bytes(unsigned)
@@ -273,8 +224,6 @@ def test_floats_are_fixed_precision_not_repr() -> None:
     assert f"{1 / 3:.{FLOAT_PRECISION}f}".encode() in signing_bytes(toy(when=1 / 3))
     # -0.0 and 0.0 are the same instant; they must not be two different records.
     assert signing_bytes(toy(when=-0.0)) == signing_bytes(toy(when=0.0))
-    # And the stated consequence: the record commits to values at the artifact's
-    # precision, so a difference below it is not a difference in the record.
     below = 10.0 ** -(FLOAT_PRECISION + 2)
     assert signing_bytes(toy(when=1.5 + below)) == signing_bytes(toy(when=1.5))
     above = 10.0 ** -(FLOAT_PRECISION - 1)
@@ -306,11 +255,6 @@ def test_a_non_record_is_refused() -> None:
         canonical_bytes(NoMac(value=1))
 
 
-# --------------------------------------------------------------------------
-# The links.
-# --------------------------------------------------------------------------
-
-
 def chain_of(n: int) -> list[Declaration]:
     """`n` signed declarations, correctly linked. The fixture the walk uses."""
     out: list[Declaration] = []
@@ -331,12 +275,7 @@ def chain_of(n: int) -> list[Declaration]:
 
 
 def links_hold(records: list[Declaration]) -> list[bool]:
-    """Walk a chain: does each record link to the one actually before it?
-
-    Deliberately written out here rather than imported: the verifier is the next
-    issue's deliverable, and a test that used it would be testing that module
-    against itself.
-    """
+    """Walk a chain: does each record link to the one actually before it?"""
     expected = GENESIS_HASH
     out: list[bool] = []
     for record in records:
@@ -357,8 +296,6 @@ def test_a_reordered_chain_is_detected() -> None:
     a, b, c = chain_of(3)
     swapped = [a, dataclasses.replace(b, prev_hash=c.prev_hash), dataclasses.replace(c, prev_hash=b.prev_hash)]
     assert links_hold(swapped) != [True, True, True]
-    # Order alone, without touching the links, is caught too: the third record
-    # claims a predecessor that is no longer in front of it.
     assert links_hold([a, c, b]) != [True, True, True]
 
 
@@ -383,35 +320,20 @@ def test_chain_hash_refuses_to_disagree_with_the_record() -> None:
         chain_hash(declaration(prev_hash="a" * HASH_HEX_LEN), GENESIS_HASH)
 
 
-# --------------------------------------------------------------------------
-# `chain_head` — the value a commitment is made over (issue #83).
-# --------------------------------------------------------------------------
-
-
 def test_an_empty_chain_has_the_genesis_hash_as_its_head() -> None:
     """A definition of where a chain starts, not a chosen value."""
     assert chain_head([]) == GENESIS_HASH
 
 
 def test_the_head_of_an_intact_chain_is_its_last_records_chain_hash() -> None:
-    """Which is what makes it the natural thing to commit to: on a chain that
-    holds, the head an assessor computes is the link the next record would
-    carry."""
+    """Which is what makes it the natural thing to commit to: on a chain that"""
     records = chain_of(4)
     assert links_hold(records) == [True] * 4
     assert chain_head(records) == chain_hash(records[-1], records[-1].prev_hash)
 
 
 def test_altering_the_first_record_moves_the_head() -> None:
-    """THE REGRESSION. This is what `chain_head` exists for and the reason it is
-    not `chain_hash` folded down the list.
-
-    Every record carries its own predecessor link, so folding each record's
-    *carried* link gives a value that depends only on the last record: rewrite
-    the first of a hundred declarations and it does not move. A head that does
-    not move is a commitment to nothing, and an external witness signing it
-    would be signing a value the whole history could be re-issued underneath.
-    """
+    """THE REGRESSION. This is what `chain_head` exists for and the reason it is"""
     records = chain_of(4)
     altered = [dataclasses.replace(records[0], horizon=9.5), *records[1:]]
 
@@ -446,11 +368,6 @@ def test_a_head_over_a_record_that_will_not_serialize_is_refused() -> None:
         chain_head([object()])
 
 
-# --------------------------------------------------------------------------
-# The MACs.
-# --------------------------------------------------------------------------
-
-
 def test_a_signed_record_verifies() -> None:
     signed = sign_declaration(declaration(), POLICY_KEY)
     assert is_hash(signed.mac)
@@ -458,19 +375,9 @@ def test_a_signed_record_verifies() -> None:
 
 
 def test_a_mutated_record_fails_its_mac() -> None:
-    """NEGATIVE, and the test the whole phase exists for.
-
-    Every field is mutated in turn, so this fails if any of them stops being
-    covered — and the geometry is mutated by flipping a byte inside the WKB
-    rather than by swapping in a different polygon, because a coordinate edited
-    in place is what tampering with a declared bound would actually look like.
-    """
+    """NEGATIVE, and the test the whole phase exists for."""
     signed = sign_declaration(declaration(), POLICY_KEY)
 
-    # WKB layout: 1 byte order + 4 type + 4 rings + 4 points, then 16 bytes per
-    # point. Byte 29 is the low byte of the second point's x — an interior
-    # vertex, so the ring still closes and the polygon is still valid, which is
-    # what makes this a tamper rather than a corruption anyone would notice.
     payload = bytearray(signed.declared_envelope)
     payload[29] ^= 0x01
     mutations: list[Declaration] = [
@@ -512,11 +419,7 @@ def test_the_wrong_key_is_refused() -> None:
 
 
 def test_a_missing_key_is_could_not_evaluate_not_invalid() -> None:
-    """NEGATIVE, and the distinction the third state exists for.
-
-    A verifier without the key has learned nothing about the record. Reporting
-    that as tampering would be a false accusation with a signature on it.
-    """
+    """NEGATIVE, and the distinction the third state exists for."""
     signed = sign_declaration(declaration(), POLICY_KEY)
     check = verify(signed, signed.mac, None)
     assert check.state is MacState.COULD_NOT_EVALUATE
@@ -549,11 +452,7 @@ def test_an_unserializable_record_is_could_not_evaluate() -> None:
 
 
 def test_a_mac_check_cannot_be_used_as_a_bool() -> None:
-    """The third state is only load-bearing if `if verify(...)` cannot compile.
-
-    Falsy would read as 'tampered' and truthy as 'fine'; both are wrong for
-    could-not-evaluate, so the answer is neither.
-    """
+    """The third state is only load-bearing if `if verify(...)` cannot compile."""
     signed = sign_declaration(declaration(), POLICY_KEY)
     for key in (POLICY_KEY, OTHER_POLICY_KEY, None):
         check = verify(signed, signed.mac, key)
@@ -569,11 +468,6 @@ def test_a_record_type_without_a_signing_role_cannot_be_signed() -> None:
 
     with pytest.raises(KeyRoleError, match="SIGNING_ROLE"):
         sign(Anonymous(value=1, mac=UNSIGNED_MAC), POLICY_KEY)
-
-
-# --------------------------------------------------------------------------
-# The keys, and keeping them apart.
-# --------------------------------------------------------------------------
 
 
 def test_a_keyring_yields_one_key_per_role_and_the_key_knows_its_role() -> None:
@@ -679,47 +573,24 @@ def test_generated_keys_are_full_length_and_different_from_each_other() -> None:
     assert generate_keyring().key("policy").material != policy
 
 
-# --------------------------------------------------------------------------
-# THE WALK OVER A PERSISTED ARTIFACT (issue #49)
-#
-# Everything below runs against an artifact `reg.graph` built, with records
-# `reg.declare` and `reg.enforce` signed. The fixture is `declared_violation`
-# sampled at a tenth of its frame rate — the same run, looked at less often —
-# because what is being tested is the walk and not the scenario.
-# --------------------------------------------------------------------------
-
-#: The fixture's policy and enforcement parameters. Stated rather than defaulted,
-#: for the reason `emit_declarations` and `Enforcer` refuse to invent them.
 FIXTURE_DT = 0.1
 FIXTURE_REPLAN_S = 0.5
 FIXTURE_HORIZON_S = 0.5
 FIXTURE_WATCHDOG_S = 1.0
 FIXTURE_SEED = 0
 
-#: The fixture's declared run identity. Required by `graph.build` and stated
-#: once here for the same reason the four parameters above are: a value that
-#: varied per call would make two artifacts in this file two different runs.
 TEST_IDENTITY = RunIdentity.declare(
     run_start="2026-08-21T09:00:00Z",
     unit_id="unit-test-arm-1",
     operator_id="op-test",
 )
 
-#: What every build in this file states about the obligations
-#: `docs/limitations.md` §8 names (issue #125). Required at build with no
-#: default, and declared once here for `TEST_IDENTITY`'s reason: a value that varied
-#: per call would make two artifacts in this file two different runs. These
-#: tests are not about the disclosure keys — `tests/test_personal_data.py` and
-#: `tests/test_graph.py` are — so they state one and move on.
 TEST_DISCLOSURES = Disclosures.declare(
     worker_notice="not-given",
     dpia_reference=DPIA_NONE,
     operator_id_kind="pseudonym",
 )
 
-#: Envelope parameters coarse enough that the build is under a second. Nothing
-#: here is about envelope fidelity — `tests/test_envelope.py` owns that — and
-#: they are passed explicitly so no test here depends on a default staying put.
 _FAST = {"horizon": 0.1, "n_samples": 4, "seed": 0, "substep_dt": 0.05}
 
 
@@ -735,13 +606,7 @@ def _stream(tmp_path: Path):
 
 
 def _records(csv: Path, scn, tmp_path: Path) -> AttestationRecords:
-    """The record stream, through the CLI's own producer.
-
-    Through `graph.attestation_from_stream` rather than a second copy of the
-    policy/enforcer wiring, for the reason `tests/test_graph.py` gives: a fixture
-    that assembled the records differently from the way the CLI does would be
-    verifying a chain nobody can produce.
-    """
+    """The record stream, through the CLI's own producer."""
     return graph.attestation_from_stream(
         csv,
         scn,
@@ -749,8 +614,6 @@ def _records(csv: Path, scn, tmp_path: Path) -> AttestationRecords:
         replan_interval_s=FIXTURE_REPLAN_S,
         declaration_horizon_s=FIXTURE_HORIZON_S,
         watchdog_period_s=FIXTURE_WATCHDOG_S,
-        # The grid `_build` hands `graph.build` below, not the module default:
-        # one run, one discretisation (issue #106).
         substep_dt=_FAST["substep_dt"],
     )
 
@@ -771,8 +634,6 @@ def _build(tmp_path: Path, name: str, records) -> Path:
     return out
 
 
-#: Sentinel for "build the real record stream", distinct from `None`, which is
-#: the meaningful value "this build was handed no record stream".
 _PRODUCE = object()
 
 
@@ -790,11 +651,7 @@ def unattested(tmp_path_factory) -> Path:
 
 @pytest.fixture(scope="module")
 def attested_empty(tmp_path_factory) -> Path:
-    """A build handed a record stream that holds nothing.
-
-    A different fact from the one above — `reg.graph` records which — and this
-    file asserts the two are told apart by the reason and not only by the state.
-    """
+    """A build handed a record stream that holds nothing."""
     return _build(
         tmp_path_factory.mktemp("empty"),
         "empty.sqlite",
@@ -833,8 +690,7 @@ def _tamper_to(artifact: Path, tmp_path: Path, spec, **kwargs):
 
 
 def test_an_untampered_artifact_verifies(attested: Path) -> None:
-    """Both chains, every link, every MAC. The precondition for every negative
-    below: if this did not verify, none of them would mean anything."""
+    """Both chains, every link, every MAC. The precondition for every negative"""
     report = _report(attested)
     assert report.state is ChainState.VERIFIED
     assert not report.failures
@@ -846,24 +702,18 @@ def test_an_untampered_artifact_verifies(attested: Path) -> None:
 
 
 def test_the_report_walks_both_chains_separately(attested: Path) -> None:
-    """Two chains, not one merged stream: the policy signs one and enforcement
-    the other, and a walker that merged them would check the policy's links
-    under the enforcement key."""
+    """Two chains, not one merged stream: the policy signs one and enforcement"""
     report = _report(attested)
     assert [result.chain for result in report.chains] == [s.role for s in CHAINS]
     policy = _chain(report, "policy")
     enforcement = _chain(report, "enforcement")
     assert policy.kind == "Declaration"
     assert enforcement.kind == "Verdict"
-    # A verdict is per commanded action, so the two chains are different lengths
-    # on any real run. Equal counts would mean the fixture is not exercising the
-    # separation at all.
     assert enforcement.records_walked > policy.records_walked > 0
 
 
 def test_a_chain_report_cannot_be_used_as_a_bool(attested: Path) -> None:
-    """`if verify_chain(...)` is the bug this refuses to compile into behaviour —
-    exactly `MacCheck.__bool__`'s reason, one level up."""
+    """`if verify_chain(...)` is the bug this refuses to compile into behaviour —"""
     report = _report(attested)
     with pytest.raises(TypeError, match="three states"):
         bool(report)
@@ -884,8 +734,6 @@ def test_a_tampered_declaration_field_is_broken_and_named(
 
     result = _chain(_report(copy), "policy")
     assert result.state is ChainState.BROKEN
-    # The MAC names the altered record; the link names its successor and the
-    # predecessor it should have committed to. Both point at the same edit.
     assert tampered.record_id in _named(result, "mac")
     assert any(
         f.predecessor_id == tampered.record_id for f in result.failures if f.kind == "link"
@@ -907,8 +755,7 @@ def test_a_tampered_verdict_field_is_broken_and_named(
 
 
 def test_a_tampered_mac_is_broken_and_named(attested: Path, tmp_path: Path) -> None:
-    """NEGATIVE. The signature alone, on the **last** record — where no link
-    covers it, so the MAC check is the only thing that can catch it."""
+    """NEGATIVE. The signature alone, on the **last** record — where no link"""
     tampered, copy = _tamper_to(
         attested, tmp_path, "declaration:last:mac=" + "a" * HASH_HEX_LEN
     )
@@ -939,11 +786,7 @@ def test_a_tampered_prev_hash_is_broken_and_named(
 def test_a_truncated_chain_is_broken_not_verified(
     attested: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. Deleting the last record breaks no link — every record that
-    remains still commits to its predecessor — so a walk over links alone would
-    verify a shorter chain happily. Deleting evidence is the easiest attack
-    there is, and the artifact's own count and its `FOLLOWS` edges are what
-    notice."""
+    """NEGATIVE. Deleting the last record breaks no link — every record that"""
     tampered, copy = _tamper_to(attested, tmp_path, "verdict:last:delete")
     intact = _chain(_report(attested), "enforcement").records_walked
 
@@ -960,13 +803,7 @@ def test_a_truncated_chain_is_broken_not_verified(
 
 
 def test_a_resigned_record_is_still_broken(attested: Path, tmp_path: Path) -> None:
-    """NEGATIVE, and the one that shows the chain does work the MAC cannot.
-
-    Alter a field *and* re-sign it with the correct key: the MAC verifies again,
-    every MAC on the chain is checked and none fails — and the chain still breaks
-    at the successor, because `prev_hash` commits to the record as it was signed
-    the first time.
-    """
+    """NEGATIVE, and the one that shows the chain does work the MAC cannot."""
     tampered, copy = _tamper_to(
         attested,
         tmp_path,
@@ -990,9 +827,7 @@ def test_a_resigned_record_is_still_broken(attested: Path, tmp_path: Path) -> No
 def test_an_unreadable_record_is_could_not_evaluate_not_broken(
     attested: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. A value that reached a column without passing a record — which
-    means raw SQL, which means tampering — is a loud could-not-evaluate on the
-    way out. Not BROKEN: nothing about the chain was checked."""
+    """NEGATIVE. A value that reached a column without passing a record — which"""
     _, copy = _tamper_to(attested, tmp_path, "declaration:first:action_class=nonsense")
     result = _chain(_report(copy), "policy")
     assert result.state is ChainState.COULD_NOT_EVALUATE
@@ -1018,8 +853,7 @@ def test_an_empty_artifact_is_could_not_evaluate_not_verified(
 def test_no_record_stream_and_no_records_are_told_apart(
     unattested: Path, attested_empty: Path
 ) -> None:
-    """Both refuse — and the reasons differ, because the two are different facts
-    and `reg.graph` went to the trouble of recording which."""
+    """Both refuse — and the reasons differ, because the two are different facts"""
     absent = _chain(_report(unattested), "policy")
     empty = _chain(_report(attested_empty), "policy")
     assert absent.state is empty.state is ChainState.COULD_NOT_EVALUATE
@@ -1029,11 +863,7 @@ def test_no_record_stream_and_no_records_are_told_apart(
 
 
 def test_a_missing_key_is_could_not_evaluate_not_broken(attested: Path) -> None:
-    """NEGATIVE. Not having checked is not the same as having found a fault.
-
-    The links are still walked and still reported — the walk learned something —
-    but a chain whose MACs were never checked is not VERIFIED either.
-    """
+    """NEGATIVE. Not having checked is not the same as having found a fault."""
     report = _report(attested, keyring=None)
     assert report.state is ChainState.COULD_NOT_EVALUATE
     for result in report.chains:
@@ -1047,9 +877,7 @@ def test_a_missing_key_is_could_not_evaluate_not_broken(attested: Path) -> None:
 def test_a_broken_chain_outranks_a_key_that_is_missing(
     attested: Path, tmp_path: Path
 ) -> None:
-    """A definite fault found without a key is still a definite fault. The
-    reverse — reporting an unchecked MAC as a break — is the false accusation
-    the third state exists to prevent."""
+    """A definite fault found without a key is still a definite fault. The"""
     _, copy = _tamper_to(
         attested, tmp_path, "verdict:#5:prev_hash=" + "b" * HASH_HEX_LEN
     )
@@ -1059,8 +887,7 @@ def test_a_broken_chain_outranks_a_key_that_is_missing(
 
 
 def test_a_missing_count_is_could_not_evaluate(attested: Path, tmp_path: Path) -> None:
-    """NEGATIVE. Without the stated count the walk cannot tell a complete chain
-    from one with its tail removed, and it says so rather than verifying."""
+    """NEGATIVE. Without the stated count the walk cannot tell a complete chain"""
     copy = tmp_path / "no-count.sqlite"
     copy.write_bytes(attested.read_bytes())
     conn = store.connect(copy)
@@ -1075,25 +902,9 @@ def test_a_missing_count_is_could_not_evaluate(attested: Path, tmp_path: Path) -
     assert result.stated_records is None
 
 
-# --- the acknowledgment in the enforcement chain (issue #247) --------------
-#
-# Verdicts and acknowledgments interleave into one chain under one key, so the
-# walk reads two tables and merges them on `seq`. These are what make that a
-# checked property rather than a design note: the chain is bound over both
-# kinds, and every way of altering the acknowledgment that a forger would try
-# has to come back BROKEN.
-
-
 @pytest.fixture(scope="module")
 def acknowledged(tmp_path_factory) -> Path:
-    """An artifact whose enforcement chain runs across an acknowledgment.
-
-    `stale_declaration` goes silent at t=2.0, enforcement passivates when the
-    last declaration expires, and the fixture's operator clears it at t=2.5.
-    The run does not resume, so the acknowledgment has verdicts on both sides of
-    it — which is what makes a tamper on it break a *successor's* link and not
-    only its own MAC.
-    """
+    """An artifact whose enforcement chain runs across an acknowledgment."""
     tmp = tmp_path_factory.mktemp("acknowledged")
     scn = replace(SCENARIOS["stale_declaration"], dt=FIXTURE_DT)
     csv = write_frames(
@@ -1131,14 +942,7 @@ def _ack_id(artifact: Path) -> str:
 def test_the_enforcement_chain_is_walked_over_both_record_tables(
     acknowledged: Path,
 ) -> None:
-    """The precondition for every negative below, and a claim in its own right.
-
-    One chain over two tables: the walk's length is the verdicts plus the
-    acknowledgments, every record has its MAC checked under the enforcement key,
-    and the stated length is the sum of the two `meta` counts. A verdict-only
-    walk would report a broken link at the acknowledgment; an acknowledgment
-    dropped from the merge would report a chain one record short.
-    """
+    """The precondition for every negative below, and a claim in its own right."""
     report = _report(acknowledged)
     assert report.state is ChainState.VERIFIED, [f.reason for f in report.failures]
     result = _chain(report, "enforcement")
@@ -1165,14 +969,7 @@ def test_the_enforcement_chain_is_walked_over_both_record_tables(
 def test_a_tampered_acknowledgment_is_broken_and_named(
     acknowledged: Path, tmp_path: Path
 ) -> None:
-    """**NEGATIVE, and the one the acceptance criterion names.** A forged
-    acknowledgment is detectable.
-
-    The `reason` is the field a forger would want: it is the sentence an
-    assessor reads, and rewriting it is how a clearance nobody gave becomes one
-    somebody did. It is inside the enforcement MAC like every other field, so
-    the walk comes back BROKEN naming this record.
-    """
+    """**NEGATIVE, and the one the acceptance criterion names.** A forged"""
     tampered, copy = _tamper_to(
         acknowledged,
         tmp_path,
@@ -1189,13 +986,7 @@ def test_a_tampered_acknowledgment_is_broken_and_named(
 def test_a_resigned_acknowledgment_still_breaks_the_chain(
     acknowledged: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE, and the stronger half: a MAC that verifies is not a chain that does.
-
-    Re-signed under the enforcement key, the altered record's own MAC passes.
-    The verdict after it still carries the old chain hash, so the link breaks
-    there — which is the case that shows the chain doing work the MAC alone
-    cannot, one record kind over from where `tests/test_chain.py` first showed it.
-    """
+    """NEGATIVE, and the stronger half: a MAC that verifies is not a chain that does."""
     tampered, copy = _tamper_to(
         acknowledged,
         tmp_path,
@@ -1214,13 +1005,7 @@ def test_a_resigned_acknowledgment_still_breaks_the_chain(
 def test_an_acknowledgment_removed_after_the_build_is_caught(
     acknowledged: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. Deleting the record that clears a passivation is a tamper.
-
-    A forger who wants the run to read as *never cleared* removes the row, fixes
-    the count and drops the link edges — all unauthenticated, all editable. What
-    they cannot edit is the successor verdict's `prev_hash`, which names the
-    acknowledgment from inside the enforcement MAC.
-    """
+    """NEGATIVE. Deleting the record that clears a passivation is a tamper."""
     out = _copy(acknowledged, tmp_path / "removed.sqlite")
     conn = sqlite3.connect(out)
     key, = conn.execute(
@@ -1246,12 +1031,7 @@ def test_an_acknowledgment_removed_after_the_build_is_caught(
 def test_a_missing_acknowledgment_count_is_could_not_evaluate(
     acknowledged: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. A third count, and any one of them missing stops the walk.
-
-    The chain's stated length is the sum over its record kinds, so a partial sum
-    compared against the full walk would report a break that is really a `meta`
-    key nobody wrote. It refuses instead, and the refusal is not a pass.
-    """
+    """NEGATIVE. A third count, and any one of them missing stops the walk."""
     copy = tmp_path / "no-ack-count.sqlite"
     copy.write_bytes(acknowledged.read_bytes())
     conn = store.connect(copy)
@@ -1270,12 +1050,7 @@ def test_a_missing_acknowledgment_count_is_could_not_evaluate(
 def test_a_verdict_an_acknowledgment_names_cannot_be_removed(
     acknowledged: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. The cross-reference check, pointed at the other reference.
-
-    `Acknowledgment.verdict_id` is inside the enforcement MAC exactly as
-    `Verdict.declaration_id` is, so an artifact that dropped the passivating
-    verdict still holds a signed record naming it.
-    """
+    """NEGATIVE. The cross-reference check, pointed at the other reference."""
     out = _copy(acknowledged, tmp_path / "orphaned-ack.sqlite")
     conn = sqlite3.connect(out)
     key, = conn.execute("SELECT verdict_key FROM acknowledgment LIMIT 1").fetchone()
@@ -1301,8 +1076,7 @@ def test_an_untampered_acknowledged_artifact_verifies(acknowledged: Path) -> Non
 
 
 def test_tamper_leaves_the_original_untouched(attested: Path, tmp_path: Path) -> None:
-    """The artifact under audit is the evidence. Byte for byte, and it still
-    verifies afterwards."""
+    """The artifact under audit is the evidence. Byte for byte, and it still"""
     before = hashlib.sha256(attested.read_bytes()).hexdigest()
     _tamper_to(attested, tmp_path, "declaration:first:horizon=9.5")
     assert hashlib.sha256(attested.read_bytes()).hexdigest() == before
@@ -1318,8 +1092,7 @@ def test_tamper_refuses_to_write_over_the_artifact(attested: Path) -> None:
 def test_tamper_refuses_a_destination_that_exists(
     attested: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. The one file it writes is a new one, so nothing it is pointed
-    at can be lost by pointing it at the wrong path."""
+    """NEGATIVE. The one file it writes is a new one, so nothing it is pointed"""
     taken = tmp_path / "taken.sqlite"
     taken.write_bytes(b"someone else's evidence")
     with pytest.raises(TamperError, match="already exists"):
@@ -1330,8 +1103,7 @@ def test_tamper_refuses_a_destination_that_exists(
 def test_tamper_refuses_to_resign_without_a_key(
     attested: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. No key is invented — a MAC under made-up material would fail
-    for the wrong reason and prove nothing."""
+    """NEGATIVE. No key is invented — a MAC under made-up material would fail"""
     with pytest.raises(TamperError, match="no key to invent"):
         tamper(
             attested,
@@ -1355,8 +1127,7 @@ def test_tamper_refuses_a_record_that_is_not_there(
 def test_tamper_refuses_a_column_it_cannot_type(
     attested: Path, tmp_path: Path
 ) -> None:
-    """NEGATIVE. A WKB geometry cannot be given as a string, and coercing one
-    would write bytes nobody typed."""
+    """NEGATIVE. A WKB geometry cannot be given as a string, and coercing one"""
     with pytest.raises(TamperError, match="BLOB column"):
         tamper(
             attested,
@@ -1411,16 +1182,6 @@ def test_a_tamper_spec_takes_either_name_for_a_chain() -> None:
 # --- the report's own vocabulary ------------------------------------------
 
 
-# --------------------------------------------------------------------------
-# THE TRUNCATION TABLE (issue #97)
-#
-# An external review reported that `verify_chain` returned VERIFIED on several
-# tampers. Two mattered, and only one of them reproduced — which is recorded here
-# rather than quietly dropped, because a test suite that only keeps the findings
-# that held is a suite that cannot tell you when a reviewer was wrong.
-# --------------------------------------------------------------------------
-
-
 def _copy(src: Path, dst: Path) -> Path:
     shutil.copyfile(src, dst)
     return dst
@@ -1429,13 +1190,7 @@ def _copy(src: Path, dst: Path) -> Path:
 def test_deleting_every_link_edge_is_not_a_verified_artifact(
     attested: Path, tmp_path: Path
 ) -> None:
-    """**THE ONE THAT REPRODUCED.**
-
-    `_dangling_links` reports `FOLLOWS` edges that exist and point at nothing, so
-    deleting them all leaves nothing to dangle and the artifact verified clean.
-    An empty witness list reading as a pass is the inversion AGENTS.md forbids.
-    The census asserts the count instead of inspecting the survivors.
-    """
+    """**THE ONE THAT REPRODUCED.**"""
     out = _copy(attested, tmp_path / "no-links.sqlite")
     conn = sqlite3.connect(out)
     conn.execute("DELETE FROM edge WHERE type = 'FOLLOWS'")
@@ -1454,17 +1209,7 @@ def test_deleting_every_link_edge_is_not_a_verified_artifact(
 def test_a_view_that_dropped_the_edge_layer_is_not_a_tampered_chain(
     attested: Path, tmp_path: Path
 ) -> None:
-    """**THE NEGATIVE FOR THE CENSUS**, and it caught a bug in the census itself.
-
-    `reg.bench.materialize_level` builds the occurrence view with a bare
-    `DELETE FROM edge`: that level retains events and not relationships, and says
-    so in its own retention rule. The first version of the census called that a
-    broken chain, and the second — guarding on "are there any FOLLOWS edges" —
-    was worse, because deleting every FOLLOWS edge is exactly the attack.
-
-    Dropping the edge layer takes *every* edge. Removing the links alone leaves
-    the others behind. That is the difference, and it is in the artifact.
-    """
+    """**THE NEGATIVE FOR THE CENSUS**, and it caught a bug in the census itself."""
     out = _copy(attested, tmp_path / "coarsened.sqlite")
     conn = sqlite3.connect(out)
     conn.execute("DELETE FROM edge")
@@ -1485,19 +1230,7 @@ def test_a_view_that_dropped_the_edge_layer_is_not_a_tampered_chain(
 def test_deleting_a_declaration_a_verdict_names_is_caught(
     attested: Path, tmp_path: Path
 ) -> None:
-    """**THE ONE THAT DID NOT REPRODUCE**, kept because the reason matters.
-
-    The review reported this as VERIFIED. It is not, and was not before issue #97
-    touched anything: since issue #55 a `Verdict` stores `declaration_id` as a key
-    into `node`, so deleting the declaration's node row changes the verdict's
-    *reconstructed* reference and breaks its MAC.
-
-    The relational storage supplies the integrity the review said was absent —
-    which is worth a test, because the day the record tables stop being
-    relational that protection disappears silently. `_cross_referenced_records`
-    now checks the reference directly, so the finding is legible rather than
-    arriving as a confusing MAC mismatch.
-    """
+    """**THE ONE THAT DID NOT REPRODUCE**, kept because the reason matters."""
     out = _copy(attested, tmp_path / "orphaned.sqlite")
     conn = sqlite3.connect(out)
     key, = conn.execute(
@@ -1531,8 +1264,7 @@ def test_an_untampered_artifact_still_verifies(attested: Path) -> None:
 
 
 def test_a_failure_cannot_be_recorded_as_verified() -> None:
-    """NEGATIVE. A failure that is not a finding would be counted as one and
-    reported as none."""
+    """NEGATIVE. A failure that is not a finding would be counted as one and"""
     with pytest.raises(ValueError, match="BROKEN or COULD-NOT-EVALUATE"):
         ChainFailure(
             chain="policy", kind="mac", state=ChainState.VERIFIED, reason="fine"
@@ -1574,10 +1306,7 @@ def test_the_report_state_is_the_worst_of_its_chains() -> None:
 def test_the_meta_keys_this_module_reads_are_the_ones_the_builder_writes(
     attested: Path,
 ) -> None:
-    """The drift guard. `reg.chain` names these keys instead of importing them
-    from `reg.graph` — which imports this module, and reaches the raw stream
-    besides — so the two spellings are compared here rather than diverging into
-    a chain that silently stops being checkable."""
+    """The drift guard. `reg.chain` names these keys instead of importing them"""
     assert META_ATTESTATION_RECORDS == graph.META_ATTESTATION_RECORDS
     assert META_DECLARATION_COUNT == graph.META_DECLARATION_COUNT
     assert META_VERDICT_COUNT == graph.META_VERDICT_COUNT

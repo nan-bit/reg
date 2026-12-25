@@ -1,15 +1,4 @@
-"""Tests for reg.anchor_rekor — the Rekor v2 transparency-log adapter (issue #317).
-
-**No network in CI.** The log is a `FakeRekorClient` that builds a valid
-fixture `TransparencyLogEntry` around whatever envelope the committer
-submits: a two-leaf RFC 6962 tree, a C2SP checkpoint signed by the fixture
-log key, and the log key itself pinned through an injected `key_pinner` —
-never through TUF. The one `HttpRekorClient` test only checks its
-constructor refuses a non-https URL — it never sends a request.
-
-The fixture log key is generated per test module run: no test asserts on its
-bytes, only on what verification says about receipts made under it.
-"""
+"""Tests for reg.anchor_rekor — the Rekor v2 transparency-log adapter (issue #317)."""
 
 from __future__ import annotations
 
@@ -100,14 +89,7 @@ def _pinned(log: _FixtureLog) -> PinnedLogKey:
 
 
 class FakeRekorClient(RekorClient):
-    """A Rekor v2 log that integrates whatever it is sent, and remembers it.
-
-    Builds the fixture `TransparencyLogEntry` around the submitted request's
-    digest: a two-leaf RFC 6962 tree (a filler leaf plus the entry), the
-    inclusion proof for the entry, and a checkpoint signed by the fixture log
-    key. `digest_override` makes it answer for a different digest than the
-    one it was sent — the committer must refuse that response.
-    """
+    """A Rekor v2 log that integrates whatever it is sent, and remembers it."""
 
     def __init__(self, log: _FixtureLog, *, digest_override: bytes | None = None) -> None:
         self._log = log
@@ -214,11 +196,6 @@ def _rewrite_receipt(conn: sqlite3.Connection, role: str, epoch: int, doc: dict)
     conn.commit()
 
 
-# ---------------------------------------------------------------------------
-# Acceptance criterion: inclusion proof verifies offline; tampered head fails.
-# ---------------------------------------------------------------------------
-
-
 def test_valid_proof_verifies_offline(tmp_path: Path) -> None:
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
@@ -230,8 +207,7 @@ def test_valid_proof_verifies_offline(tmp_path: Path) -> None:
 
 
 def test_tampered_head_fails(tmp_path: Path) -> None:
-    """The epoch head was rewritten after anchoring: the receipt's statement
-    no longer names this artifact's head."""
+    """The epoch head was rewritten after anchoring: the receipt's statement"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -246,8 +222,7 @@ def test_tampered_head_fails(tmp_path: Path) -> None:
 
 
 def test_tampered_envelope_fails(tmp_path: Path) -> None:
-    """The receipt's envelope was swapped: the entry's digest no longer
-    matches it."""
+    """The receipt's envelope was swapped: the entry's digest no longer"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -264,8 +239,7 @@ def test_tampered_envelope_fails(tmp_path: Path) -> None:
 
 
 def test_tampered_proof_fails(tmp_path: Path) -> None:
-    """A flipped byte in the inclusion proof's hashes: the proof no longer
-    chains to its root."""
+    """A flipped byte in the inclusion proof's hashes: the proof no longer"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -339,8 +313,7 @@ def test_receipt_without_pinned_key_is_could_not_evaluate(tmp_path: Path) -> Non
 
 
 def test_unknown_entry_kind_is_could_not_evaluate(tmp_path: Path) -> None:
-    """A receipt whose entry is not a hashedrekord: this reader was built for
-    one kind, and the client specification says to fail gracefully."""
+    """A receipt whose entry is not a hashedrekord: this reader was built for"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -375,14 +348,8 @@ def test_anchor_check_is_not_a_bool(tmp_path: Path) -> None:
         bool(check)  # noqa: B018
 
 
-# ---------------------------------------------------------------------------
-# The committer.
-# ---------------------------------------------------------------------------
-
-
 def test_committer_anchors_each_epoch_head_at_close(tmp_path: Path) -> None:
-    """Two chains, one epoch each: two log submissions, two receipts, and the
-    only thing the log learned is the envelopes' digests."""
+    """Two chains, one epoch each: two log submissions, two receipts, and the"""
     log = _fixture_log()
     conn = _epoch_db(
         tmp_path,
@@ -408,8 +375,6 @@ def test_committer_anchors_each_epoch_head_at_close(tmp_path: Path) -> None:
     for _, _, receipt in receipts:
         doc = json.loads(receipt)
         assert doc["scheme"] == REKOR_SCHEME
-        # The receipt carries the entry, the envelope and the pinned log key —
-        # everything verification needs, and nothing else leaves the file.
         assert set(doc) == {"scheme", "entry", "envelope", "log"}
         assert doc["log"]["key_id"] == log.key_id.hex()
         envelope = json.loads(base64.b64decode(doc["envelope"]))
@@ -429,8 +394,7 @@ def _receipt_bytes(conn: sqlite3.Connection, role: str, epoch: int) -> bytes:
 
 
 def test_committer_refuses_a_response_for_a_different_digest(tmp_path: Path) -> None:
-    """The log answered, but not for the digest it was sent: the build must
-    not persist that as an anchor."""
+    """The log answered, but not for the digest it was sent: the build must"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     other = hashlib.sha256(b"another-digest").digest()
@@ -539,8 +503,7 @@ def test_rekor_statement_is_about_publication() -> None:
 
 
 def test_only_the_head_leaves_the_boundary(tmp_path: Path) -> None:
-    """The log learns the envelope digest and nothing else: the request
-    carries no record, no statement content beyond the head, no identity."""
+    """The log learns the envelope digest and nothing else: the request"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     client = FakeRekorClient(log)
@@ -551,19 +514,11 @@ def test_only_the_head_leaves_the_boundary(tmp_path: Path) -> None:
     asked = req["hashedRekordRequestV002"]
     assert set(req) == {"hashedRekordRequestV002"}
     assert set(asked) == {"digest", "signature"}
-    # The digest is 32 bytes; the statement content stays in the envelope,
-    # which never leaves the operator boundary.
     assert len(base64.b64decode(asked["digest"])) == 32
 
 
-# ---------------------------------------------------------------------------
-# Cold read: anchor status per artifact.
-# ---------------------------------------------------------------------------
-
-
 def test_cold_read_reports_rekor_receipts_as_checkable(tmp_path: Path) -> None:
-    """Rekor receipts carry everything their check needs, so the row is
-    CHECKABLE — the file alone settles it."""
+    """Rekor receipts carry everything their check needs, so the row is"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -601,11 +556,6 @@ def test_cold_read_unknown_scheme_is_not_checkable_and_does_not_name_tsa(
     assert "reg.anchor_tsa.verify_anchors" not in row.detail
 
 
-# ---------------------------------------------------------------------------
-# verify_commitment under the Rekor scheme, alone and layered.
-# ---------------------------------------------------------------------------
-
-
 def _rekor_meta(
     conn: sqlite3.Connection, heads: commit.ChainHeads, *, layered: bool = False
 ) -> None:
@@ -636,11 +586,6 @@ def _rekor_meta(
     conn.commit()
 
 
-# ---------------------------------------------------------------------------
-# The layered seam: _write_commitment with several suppliers.
-# ---------------------------------------------------------------------------
-
-
 def _fake_supplier(scheme: str, witness_id: str):
     def run(heads: commit.ChainHeads) -> commit.Commitment:
         return commit.Commitment(
@@ -651,9 +596,7 @@ def _fake_supplier(scheme: str, witness_id: str):
 
 
 def test_write_commitment_layers_schemes_in_canonical_order(tmp_path: Path) -> None:
-    """Two suppliers, given in non-canonical order: meta[commitment] still
-    lists them in SCHEMES order, with per-scheme keys and no un-suffixed
-    keys for an old reader to misread."""
+    """Two suppliers, given in non-canonical order: meta[commitment] still"""
     from reg import graph
 
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
@@ -680,9 +623,7 @@ def test_write_commitment_layers_schemes_in_canonical_order(tmp_path: Path) -> N
 def test_write_commitment_single_scheme_keeps_historical_keys(
     tmp_path: Path,
 ) -> None:
-    """One supplier: the historical un-suffixed keys are written alongside
-    the suffixed ones, so readers from before the per-scheme keys keep
-    working on single-scheme artifacts."""
+    """One supplier: the historical un-suffixed keys are written alongside"""
     from reg import graph
 
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
@@ -695,8 +636,7 @@ def test_write_commitment_single_scheme_keeps_historical_keys(
 
 
 def test_verify_commitment_rekor_scheme_catches_moved_heads(tmp_path: Path) -> None:
-    """The recorded heads are not what this artifact's records produce:
-    INVALID before any proof is looked at."""
+    """The recorded heads are not what this artifact's records produce:"""
     log = _fixture_log()
     conn = _epoch_db(tmp_path, {("policy", 0): FIXTURE_HEAD})
     _anchor_all(conn, log)
@@ -729,9 +669,6 @@ def test_verify_commitment_layered_checks_both_schemes(tmp_path: Path) -> None:
         declaration_head=chain.GENESIS_HASH, verdict_head=chain.GENESIS_HASH
     )
     _rekor_meta(conn, heads, layered=True)
-    # The TSA receipt is a fake token that does not parse: the TSA leg is
-    # could-not-evaluate, the Rekor leg is valid, so the whole is
-    # could-not-evaluate — never valid while a leg is unchecked.
     store.store_anchor_receipt(conn, "policy", 0, "rfc3161-sha256-v1", b"fake-token")
     conn.commit()
     check = commit.verify_commitment(conn, None, tsa_roots=[])

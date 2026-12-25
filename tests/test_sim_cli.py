@@ -1,18 +1,4 @@
-"""The simulator CLI — reproducibility, provenance, and refusal.
-
-The tests that matter most here are not about argparse. They are:
-
-* `test_the_same_command_twice_is_byte_identical` and its sibling for *different*
-  output paths — this is the check CI runs, and it is only meaningful if nothing
-  varying (a clock, a path, a hostname) can reach the file.
-* `test_each_scenario_differs_between_seeds` — all six scenarios carry non-zero
-  jitter, so the seed is a real input rather than decoration. If a scenario is
-  ever authored with `q_jitter == human_jitter == 0` this fails, which is the
-  right outcome: a `--seed` flag that changes nothing is a lie in the artifact.
-* the refusal tests — an unknown scenario, a missing `--out`, a negative seed. A
-  CLI that quietly defaulted would write a well-formed artifact of the wrong run,
-  and nothing downstream could tell.
-"""
+"""The simulator CLI — reproducibility, provenance, and refusal."""
 
 from __future__ import annotations
 
@@ -86,11 +72,7 @@ def test_writes_one_row_per_frame(tmp_path) -> None:
 
 
 def test_the_written_stream_reads_back_as_the_scenario(tmp_path) -> None:
-    """The provenance block must not cost the artifact its own reader.
-
-    A file `reg.stream` cannot parse is not a stream, however well-formed it looks
-    — Phase 4 builds the graph by reading exactly this back.
-    """
+    """The provenance block must not cost the artifact its own reader."""
     path = run(tmp_path, name="near_miss", seed=3)
     got = list(read_frames(path))
     want = list(scenario("near_miss").states(3))
@@ -119,11 +101,7 @@ def test_the_same_command_twice_is_byte_identical(tmp_path) -> None:
 
 
 def test_the_output_path_does_not_reach_the_bytes(tmp_path) -> None:
-    """Two runs differing only in `--out` must agree — CI compares a.csv to b.csv.
-
-    Fails if anything positional or environmental (a path, a timestamp, a
-    hostname) is ever added to the provenance block.
-    """
+    """Two runs differing only in `--out` must agree — CI compares a.csv to b.csv."""
     a = run(tmp_path, out="one.csv")
     b = run(tmp_path, out="nested/deeply/two-with-a-longer-name.csv")
     assert a.read_bytes() == b.read_bytes()
@@ -131,12 +109,7 @@ def test_the_output_path_does_not_reach_the_bytes(tmp_path) -> None:
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_each_scenario_differs_between_seeds(tmp_path, name) -> None:
-    """Not one of the six is seed-independent — every one carries jitter.
-
-    Stated rather than assumed: issue #12 allows "all six are fully deterministic
-    regardless of seed" as an outcome, but that is not this repo's, and a silent
-    change to it would make `--seed` a no-op flag recorded in every artifact.
-    """
+    """Not one of the six is seed-independent — every one carries jitter."""
     scn = SCENARIOS[name]
     assert scn.q_jitter > 0.0 or scn.human_jitter > 0.0
 
@@ -199,11 +172,7 @@ def test_provenance_matches_the_run(tmp_path) -> None:
 def test_a_file_without_provenance_reports_nothing_rather_than_defaults(
     tmp_path,
 ) -> None:
-    """The negative half of provenance: absence is could-not-evaluate.
-
-    `reg.stream.write_frames` with no comments is a legal stream; asking it what
-    produced it must return nothing at all, not `seed=0`.
-    """
+    """The negative half of provenance: absence is could-not-evaluate."""
     from reg.stream import write_frames
 
     path = tmp_path / "bare.csv"
@@ -212,16 +181,7 @@ def test_a_file_without_provenance_reports_nothing_rather_than_defaults(
 
 
 def test_the_banner_names_the_current_provenance_version(tmp_path) -> None:
-    """The version is what tells two blocks apart, so it has to be *in* the file.
-
-    Bumped to 2 by issue #176: `reg.stream` gained the two optional base blocks,
-    so a header with no base columns stopped meaning *this format has no base
-    columns* and started meaning *this run recorded no base*. Those are different
-    facts, and a reader holding a file written before the change can only tell
-    which one it is looking at from the version. Read out of the artifact rather
-    than compared to the constant twice over, because the property is that the
-    number reaches the file.
-    """
+    """The version is what tells two blocks apart, so it has to be *in* the file."""
     path = run(tmp_path)
     assert read_comments(path)[0] == f"reg-sim provenance v{PROVENANCE_VERSION}"
     assert PROVENANCE_VERSION >= 2
@@ -230,16 +190,7 @@ def test_the_banner_names_the_current_provenance_version(tmp_path) -> None:
 def test_a_fixed_arm_scenario_records_no_base_rather_than_a_still_one(
     tmp_path,
 ) -> None:
-    """**The negative beside the version bump.** Every scenario in this
-    repository is bolted to the origin, so every stream the CLI writes must come
-    back with no base at all.
-
-    The schema can carry one since issue #176, which is exactly what makes this
-    worth asserting: a producer that started writing zeros into base columns
-    would still round-trip, still validate, and would say the base was measured
-    and found still — a claim no fixture here can make. `None` is *not
-    recorded*, and it must not resolve into a reading nobody took.
-    """
+    """**The negative beside the version bump.** Every scenario in this"""
     path = run(tmp_path, name="contact")
     assert "base" not in header_line(path)
     frames = list(read_frames(path))
@@ -341,40 +292,13 @@ def test_list_names_every_scenario_and_exits_zero(capsys) -> None:
 
 
 def test_list_needs_no_other_argument(capsys) -> None:
-    """`--list` is how you find out what `--scenario` accepts; requiring
-    `--scenario` to run it would be a closed loop."""
+    """`--list` is how you find out what `--scenario` accepts; requiring"""
     assert main(["--list"]) == EXIT_OK
     assert capsys.readouterr().out.strip()
 
 
-# --------------------------------------------------------------------------
-# THE BASE BLOCKS (issue #177)
-#
-# This file's subject is the producer, and what issue #177 makes checkable here
-# is that the producer decides nothing: `write_frames` derives the header from
-# the frames, so the two optional blocks of issue #176 appear for a scenario
-# that drives and are absent for one that does not, with no flag in `reg.sim`
-# choosing between them. Both halves are asserted — the second is the one every
-# published figure depends on.
-# --------------------------------------------------------------------------
-
-
 def driving_scenario():
-    """A scenario whose base drives, constructed here rather than shipped.
-
-    Not a registered one, and since issue #178 that is a narrower statement than
-    it was: the fixtures in `reg.scenarios.MOBILE_SCENARIOS` drive, and none of
-    them is in `SCENARIOS`, because Claim 1 is priced on the eleven bolted arms
-    (docs/mobile-base.md §7 Tier 4). This one stays because the tests below are
-    about the *producer* deciding nothing — a one-second run with no jitter in
-    the arm is the cheapest thing that makes the header question answerable, and
-    the shipped fixtures are exercised through the CLI further down.
-
-    Its robot is `MOBILE_WORLD`, imported rather than rebuilt: the four base
-    numbers used to be spelled out again here, and a second copy of them would
-    let this probe and the shipped fixtures drift into two different vehicles
-    without anything going red.
-    """
+    """A scenario whose base drives, constructed here rather than shipped."""
     from reg.scenarios import Scenario, Waypoint
     from reg.types import PoseSource, VelocitySource
 
@@ -400,14 +324,7 @@ def driving_scenario():
 def test_the_producer_writes_the_base_blocks_for_a_driving_scenario(
     tmp_path, monkeypatch
 ) -> None:
-    """A run whose base drove is written as one, with both provenance columns.
-
-    The scenario is registered for the length of this test because `simulate`
-    resolves a *name* — the artifact records the name and nothing else can
-    rebuild the world from it (`reg.graph._resolve_world`), so a producer that
-    took a `Scenario` object would be a second path into the file that the
-    provenance block cannot describe.
-    """
+    """A run whose base drove is written as one, with both provenance columns."""
     from reg.types import PoseSource, VelocitySource
 
     scn = driving_scenario()
@@ -430,18 +347,13 @@ def test_the_producer_writes_the_base_blocks_for_a_driving_scenario(
         assert a.base_pose.source is PoseSource.DEAD_RECKONED
         assert a.base_vel.source is VelocitySource.PROPRIOCEPTIVE
 
-    # The provenance block is unchanged in shape: what a driving run adds is
-    # columns, not fields above the header (`PROVENANCE_VERSION` already
-    # records that a header with no base columns is a statement about the run).
     assert parse_provenance(path)["scenario"] == scn.name
 
 
 def test_a_driving_run_is_still_byte_identical_on_two_writes(
     tmp_path, monkeypatch
 ) -> None:
-    """Determinism is non-negotiable (AGENTS.md rule 2), and the base columns
-    are new floats on the path CI compares. A run whose seed perturbs a base
-    path has to reproduce byte for byte like every other one."""
+    """Determinism is non-negotiable (AGENTS.md rule 2), and the base columns"""
     scn = driving_scenario()
     monkeypatch.setitem(SCENARIOS, scn.name, scn)
     a = simulate(scn.name, 0, tmp_path / "a.csv")
@@ -451,14 +363,7 @@ def test_a_driving_run_is_still_byte_identical_on_two_writes(
 
 @pytest.mark.parametrize("name", list(SCENARIOS))
 def test_no_registered_scenario_grows_a_base_column(tmp_path, name: str) -> None:
-    """**The half Claim 1 is priced on, asserted rather than assumed.**
-
-    All eleven are bolted to the origin, so each writes the header it has always
-    written: `expected_header(2, 3)`, 24 columns, no base block. If a fixture
-    ever drives, this fails — which is the right outcome, because the gzipped
-    baseline every published figure is divided by would have moved and
-    docs/retention.md's figures would need re-measuring with it (issue #181).
-    """
+    """**The half Claim 1 is priced on, asserted rather than assumed.**"""
     path = run(tmp_path, name=name, out=f"{name}.csv")
     header = header_line(path).split(",")
     assert header == expected_header(2, 3)
@@ -466,30 +371,9 @@ def test_no_registered_scenario_grows_a_base_column(tmp_path, name: str) -> None
     assert not any(column.startswith("base_") for column in header)
 
 
-# --------------------------------------------------------------------------
-# THE MOBILE FIXTURES THROUGH THIS CLI (issue #178, docs/mobile-base.md §7)
-#
-# The probe above is a scenario this file builds; these are the ones the
-# package ships, and the difference is the whole of Tier 4. The issue's own
-# command is `python -m reg.sim --scenario <mobile> --out ...`, so what is
-# asserted here is that command: it exits zero, it writes a stream with both
-# base blocks, the stream reads back as the run, and it says what it wrote.
-#
-# The last of those is not a formality. `main` used to print its banner from
-# `SCENARIOS[args.scenario]`, which is a registry the mobile fixtures and the
-# generated `long_run_<n>` are deliberately not in — so the command wrote the
-# file and then raised `KeyError` describing it. Both are pinned below.
-# --------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("name", list(MOBILE_SCENARIOS))
 def test_every_mobile_fixture_can_be_written_and_read(tmp_path, name: str) -> None:
-    """The issue's command, end to end, for each of the three.
-
-    The header is `expected_header(2, 3, base_vel=True, base_pose=True)` — the
-    two optional blocks of issue #176, which `write_frames` derives from the
-    frames rather than from a flag — and every frame comes back stating both.
-    """
+    """The issue's command, end to end, for each of the three."""
     path = run(tmp_path, name=name, out=f"{name}.csv")
     scn = MOBILE_SCENARIOS[name]
 
@@ -526,12 +410,7 @@ def test_a_mobile_fixture_is_byte_identical_on_two_writes(tmp_path, name: str) -
 
 @pytest.mark.parametrize("name", list(MOBILE_SCENARIOS))
 def test_each_mobile_fixture_differs_between_seeds(tmp_path, name: str) -> None:
-    """The seed is a real input to a mobile run too, and for `mobile_frozen_arm`
-    it is the only place that can be checked: that fixture states `q_jitter=0.0`
-    on purpose, so what the seed moves there is the human and the base path. A
-    `--seed` flag recorded in a stream it did not change is a lie in the
-    artifact.
-    """
+    """The seed is a real input to a mobile run too, and for `mobile_frozen_arm`"""
     scn = MOBILE_SCENARIOS[name]
     assert scn.q_jitter > 0.0 or scn.human_jitter > 0.0 or scn.base_jitter != (0.0, 0.0)
 
@@ -543,14 +422,7 @@ def test_each_mobile_fixture_differs_between_seeds(tmp_path, name: str) -> None:
 def test_the_banner_describes_a_run_that_is_not_in_the_registry(
     tmp_path, capsys
 ) -> None:
-    """**The regression this section exists for.**
-
-    `main` resolves the scenario it just simulated rather than indexing
-    `SCENARIOS`, so it can describe a run that registry does not hold. Fed a
-    mobile fixture and a generated long run — the two kinds `scenario()`
-    resolves and `SCENARIOS` does not — it must report the frame count of each
-    instead of raising over a file it has already written.
-    """
+    """**The regression this section exists for.**"""
     for name in ("mobile_transit", "long_run_60"):
         path = tmp_path / f"{name}.csv"
         assert main(["--scenario", name, "--seed", "0", "--out", str(path)]) == EXIT_OK
@@ -563,14 +435,7 @@ def test_the_banner_describes_a_run_that_is_not_in_the_registry(
 def test_list_names_the_mobile_fixtures_and_says_they_are_a_second_group(
     capsys,
 ) -> None:
-    """A fixture nothing lists is a fixture nobody can run.
-
-    `--list` is how a reader finds out what `--scenario` accepts, so keeping the
-    mobile fixtures out of `SCENARIOS` — which is about what `reg.bench` prices
-    — must not also keep them out of this. Both groups appear, and each under a
-    heading, because a flat list of fourteen names would say the two sets are
-    interchangeable and docs/mobile-base.md §7 is that they are not.
-    """
+    """A fixture nothing lists is a fixture nobody can run."""
     assert main(["--list"]) == EXIT_OK
     out = capsys.readouterr().out
     for name in list(SCENARIOS) + list(MOBILE_SCENARIOS):
@@ -578,37 +443,14 @@ def test_list_names_the_mobile_fixtures_and_says_they_are_a_second_group(
     assert "the fixed-base fixtures" in out
     assert "the mobile fixtures" in out
     for scn in MOBILE_SCENARIOS.values():
-        # The description is what says which claim the fixture is for, so the
-        # listing has to carry it rather than the name alone.
         assert scn.description.split(".")[0][:40] in " ".join(out.split())
 
 
-# --------------------------------------------------------------------------
-# WHAT `--list` SAYS `mobile_derived_velocity` IS FOR (issue #272).
-#
-# This fixture's claim was a defect — *a base velocity out of a perceiver
-# reaches the artifact and no layer tag moves* — and issue #252 closed it. The
-# description went on stating the defect for as long as nothing read it, which
-# is how prose in a fixture goes stale: it is printed rather than executed, and
-# `--list` is a reader's first contact with what a fixture demonstrates. So the
-# words and the function are held together here. Neither of these tests is
-# about argparse; both are about the listing describing this build.
-# --------------------------------------------------------------------------
-
-#: The layer the listing states this fixture's envelopes are tagged at, read
-#: back out of the printed text. One capture group, and the sentence it matches
-#: is in `reg.scenarios.MOBILE_DERIVED_VELOCITY.description`.
 _DESCRIBED_LAYER = re.compile(r"`envelope_layer` answers `([AB])` for this run")
 
 
 def _layer_the_listing_states(text: str) -> str | None:
-    """The letter the listing states, or `None` — which is not `A`.
-
-    A description that states no layer at all is a could-not-evaluate for this
-    check and must never read as agreement: it is exactly the shape of the text
-    that shipped before #272, which described the tag by saying nothing moved
-    it.
-    """
+    """The letter the listing states, or `None` — which is not `A`."""
     match = _DESCRIBED_LAYER.search(" ".join(text.split()))
     return match.group(1) if match else None
 
@@ -616,15 +458,7 @@ def _layer_the_listing_states(text: str) -> str | None:
 def test_the_derived_velocity_listing_states_the_layer_this_build_computes(
     capsys,
 ) -> None:
-    """The printed description and `reg.envelope.envelope_layer` agree.
-
-    `--list` is the only consumer of a `description`, so nothing else would
-    fail if this one described a different build. What makes the assertion
-    worth more than a string compare is the right-hand side: the letter comes
-    out of the function the builder calls, on this fixture's own `Limits` and
-    its own `base_vel_source`, so reverting issue #252 turns this red with the
-    description untouched.
-    """
+    """The printed description and `reg.envelope.envelope_layer` agree."""
     assert main(["--list"]) == EXIT_OK
     out = capsys.readouterr().out
     scn = scenario("mobile_derived_velocity")
@@ -641,8 +475,6 @@ def test_the_derived_velocity_listing_states_the_layer_this_build_computes(
         f"envelope_layer answers {computed!r} for its own limits and its own "
         "base_vel_source. One of the two is describing a different build"
     )
-    # The control: the letter is about the *velocity*, not about a fixture that
-    # would come out `B` whatever its stream said.
     transit = scenario("mobile_transit")
     assert (
         envelope_layer(transit.world.limits, transit.base_vel_source, posed=False)
@@ -654,13 +486,7 @@ def test_the_derived_velocity_listing_states_the_layer_this_build_computes(
 
 
 def test_the_listed_layer_check_says_no_to_a_description_of_another_build() -> None:
-    """THE NEGATIVE. Two ways the description can stop matching, both caught.
-
-    A letter that disagrees with the function, and a description that states no
-    letter at all — the second being the text this fixture shipped with until
-    issue #272, which said `reg` read the provenance nowhere. Neither may read
-    as agreement.
-    """
+    """THE NEGATIVE. Two ways the description can stop matching, both caught."""
     scn = scenario("mobile_derived_velocity")
     computed = envelope_layer(scn.world.limits, scn.base_vel_source, posed=False)
 
@@ -686,12 +512,7 @@ def test_the_listed_layer_check_says_no_to_a_description_of_another_build() -> N
 def test_an_unknown_mobile_name_names_the_mobile_fixtures_in_its_refusal(
     tmp_path, capsys
 ) -> None:
-    """NEGATIVE. A typo in a mobile name must not read as 'no such thing'.
-
-    The refusal already listed the eleven; a reader who mistyped `mobile_transit`
-    and got back only the fixed-base names would reasonably conclude the fixture
-    does not exist.
-    """
+    """NEGATIVE. A typo in a mobile name must not read as 'no such thing'."""
     path = tmp_path / "never.csv"
     code = main(["--scenario", "mobile_transt", "--out", str(path), "--seed", "0"])
 

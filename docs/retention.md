@@ -11,7 +11,7 @@ Reproduce: `python -m reg.bench --resolution --seed 0` and
 
 ## 50 Hz resolution curve (6 months per robot)
 
-| Retained at | `bytes/hour` | 6 months (1 robot) | 6 months (100 robots) | vs. 1 TB/day log (PROJECTION) |
+| Retained at (50 Hz) | `bytes/hour` | 6 months (1 robot) | 6 months (100 robots) | vs. 1 TB/day log (PROJECTION) |
 |---|---:|---:|---:|---:|
 | **occurrence (±1 s) — 98.5% attestation records** | **61.15 MB/h** | **267 GB** | 26.7 TB | **~684x** |
 | transition (10 ms) | 191.70 MB/h | 838 GB | 83.8 TB | ~218x |

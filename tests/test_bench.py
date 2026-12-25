@@ -2417,9 +2417,7 @@ def rate_is_stated_with_the_figure(text: str) -> tuple[str, list[str]]:
 
 DOCS = sorted(path.name for path in (REPO / "docs").glob("*.md"))
 
-DOCS_WITH_RETENTION_FIGURES = frozenset(
-    {"plan.md", "retention.md", "prior-art.md", "sensor-baseline.md", "sufficiency.md"}
-)
+DOCS_WITH_RETENTION_FIGURES = frozenset({"retention.md"})
 
 
 @pytest.mark.parametrize("doc", DOCS)

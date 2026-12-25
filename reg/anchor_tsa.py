@@ -1,58 +1,4 @@
-"""RFC 3161 timestamp anchoring for epoch heads. **Layer A** — part of the record.
-
-WHAT THIS MODULE IS
--------------------
-`reg.commit` proves a second on-site party saw the chain heads. This module
-proves the epoch heads existed by a real instant to a party with no
-relationship to the operator: at artifact close, every closed epoch head — 32
-bytes, and the only thing that ever leaves the operator boundary — is sent to
-an RFC 3161 Time Stamp Authority, and the returned timestamp tokens are
-persisted in the artifact's `anchor_receipts` table as DER bytes.
-
-WHAT IT NEEDS FROM THE WORLD, AND WHEN
---------------------------------------
-One timestamp request per epoch head, at artifact close only, through a `TsaClient`.
-Verification is file I/O plus crypto: each token carries the TSA's certificate
-chain, the artifact carries the token, and the verifier supplies the trust
-roots. No service, no network, ever, at verify time — the artifact must check
-years later with nothing still running, so anchoring is a close-time operation
-and nothing about verification phones home.
-
-THE THREE STATES
-----------------
-`verify_anchors` reports per epoch and overall:
-
-* **VALID** — every closed epoch's token parses, its messageImprint is SHA-256
-  over this artifact's epoch head, and its CMS signature chains to a supplied
-  root, with every certificate valid at the token's own genTime (not
-  at verification time — a token from a TSA whose certificate has since expired
-  is still good evidence of *that instant*).
-* **INVALID** — a definite fault: a token's messageImprint is not this
-  artifact's epoch head, or a token's signature does not verify.
-* **COULD-NOT-EVALUATE** — the check could not run: no receipts at all, an
-  epoch with no receipt, a token whose bytes do not parse, a signature chain
-  that does not reach a supplied root, or no roots offered at all. Never
-  resolves to VALID.
-
-A NOTE ON THE PARSER
---------------------
-`rfc3161-client` parses DER strictly — a SET OF whose elements are not in DER
-order is a parse error, and some real-world encoders are liberal about exactly
-that. A token whose bytes do not parse is COULD-NOT-EVALUATE, not INVALID: the
-artifact may carry a perfectly good token this reader cannot read, and the
-reader must say so rather than report a fault it did not establish.
-
-A NOTE ON WIRING
-----------------
-`Rfc3161Committer` implements the `(ChainHeads) -> Commitment` seam from
-`reg.commit`, but it needs the artifact connection to read the epoch heads it
-anchors and to persist the receipts. A committer is built *before* `reg.graph`
-`build()` opens that connection, so the committer takes it in its constructor
-and `build()` accepts `tsa_client=` / `tsa_name=` to construct one at close
-time, when the connection is live. Passing both `commitment=` and `tsa_client=`
-is refused: two suppliers would be two schemes in `meta[commitment]`, and the
-key holds one.
-"""
+"""RFC 3161 timestamp anchoring for epoch heads. **Layer A** — part of the record."""
 
 from __future__ import annotations
 
@@ -63,10 +9,17 @@ import hashlib
 import math
 import sqlite3
 import urllib.request
-from enum import Enum
 from typing import Sequence
 
 from reg import store
+from reg.anchor_common import (
+    AnchorCheck,
+    AnchorState,
+    EpochAnchor,
+    aggregate_findings,
+    anchor_receipts as _anchor_receipts,
+    load_epoch_heads,
+)
 from reg.commit import TSA_SCHEME, ChainHeads, Commitment
 
 __all__ = [
@@ -82,50 +35,23 @@ __all__ = [
     "verify_anchors",
 ]
 
-#: The hash this scheme timestamps under, in the scheme name and enforced on
-#: every token this module verifies. A token under another digest algorithm is
-#: not this scheme's token.
 _SHA256_OID = "2.16.840.1.101.3.4.2.1"
 
 
 class AnchorError(Exception):
-    """An anchor that will not be made, or a TSA exchange that failed.
-
-    Always loud, never a substitution. An artifact carrying a receipt nobody can
-    check is worse than one carrying none, because only the second says so —
-    so a failed timestamp exchange refuses the build rather than recording a
-    gap as an anchor.
-    """
+    """An anchor that will not be made, or a TSA exchange that failed."""
 
 
 class TsaClient(abc.ABC):
-    """The one timestamp request, behind an interface so tests never make it.
-
-    `timestamp` takes the 32-byte epoch head to be witnessed and returns the
-    raw DER bytes of the TSA's TimeStampResp. The request's messageImprint is
-    SHA-256 over the head — the standard RFC 3161 shape, where the imprint is
-    always a hash of the document and here the document is the head itself.
-    The caller never sends a record, a head's preimage, or anything but the
-    head, and the response is validated before anything is persisted.
-    """
+    """The one timestamp request, behind an interface so tests never make it."""
 
     @abc.abstractmethod
     def timestamp(self, digest: bytes) -> bytes:
-        """Witness `digest`; return the DER TimeStampResp.
-
-        Raises:
-            AnchorError: the exchange failed, or `digest` is not 32 bytes.
-        """
+        """Witness `digest`; return the DER TimeStampResp."""
 
 
 class HttpTsaClient(TsaClient):
-    """A `TsaClient` over HTTPS to a real RFC 3161 TSA.
-
-    Builds the request with `rfc3161-client`, POSTs it with
-    `Content-Type: application/timestamp-query`, and returns the response body
-    untouched — validation happens in the committer, against the parsed token,
-    not against the HTTP layer.
-    """
+    """A `TsaClient` over HTTPS to a real RFC 3161 TSA."""
 
     def __init__(self, url: str, *, timeout_s: float = 30.0) -> None:
         if not isinstance(url, str) or not url.startswith("https://"):
@@ -185,12 +111,7 @@ class HttpTsaClient(TsaClient):
 
 
 def _parse_response(resp_der: bytes):
-    """Parse DER into a `TimeStampResponse`, or raise `AnchorError`.
-
-    The import is local so that importing this module never requires the TSA
-    library: reading an artifact — including a cold read of its anchor rows —
-    must work where no TSA dependency is installed.
-    """
+    """Parse DER into a `TimeStampResponse`, or raise `AnchorError`."""
     from rfc3161_client import decode_timestamp_response
 
     try:
@@ -202,12 +123,7 @@ def _parse_response(resp_der: bytes):
 
 
 def _check_response_is_an_anchor(response, digest: bytes) -> None:
-    """Refuse a response that does not witness `digest`.
-
-    A granted response whose messageImprint is not the digest we sent is not an
-    anchor for this epoch — persisting it would write a receipt that verifies
-    against nothing. Raises `AnchorError`.
-    """
+    """Refuse a response that does not witness `digest`."""
     from rfc3161_client import PKIStatus
 
     if int(response.status) != int(PKIStatus.GRANTED):
@@ -233,27 +149,12 @@ def _check_response_is_an_anchor(response, digest: bytes) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class Rfc3161Committer:
-    """The TSA `Committer`: one timestamp token per closed epoch head.
-
-    Call it with a `ChainHeads` and it anchors every epoch head the artifact
-    holds — `(chain, epoch)` rows from `epoch_heads`, in `(chain, epoch)`
-    order — persists each DER token to `anchor_receipts`, and returns a
-    `Commitment` under `rfc3161-sha256-v1`. The `token` on that commitment is
-    the base64 of the *last* anchored token; per-epoch verification reads
-    `anchor_receipts`, where every token lives.
-
-    `conn` is the artifact connection the build is writing: the committer reads
-    the epoch heads it anchors from it and persists the receipts to it, in the
-    build's own transaction, so a failed anchor refuses the build rather than
-    leaving a half-anchored file.
-    """
+    """The TSA `Committer`: one timestamp token per closed epoch head."""
 
     tsa: TsaClient
     conn: sqlite3.Connection
     tsa_name: str
 
-    #: Named on the class so a caller can report which scheme it is about to
-    #: use without having to run it.
     scheme: str = TSA_SCHEME
 
     def __post_init__(self) -> None:
@@ -318,78 +219,11 @@ class Rfc3161Committer:
         )
 
 
-@dataclasses.dataclass(frozen=True)
-class EpochAnchor:
-    """One epoch's anchor, as checked: which epoch, what was found."""
-
-    chain: str
-    epoch: int
-    state: "AnchorState"
-    reason: str
-
-
-class AnchorState(Enum):
-    """The three outcomes of an anchor check. No fourth, and no bool.
-
-    The same three `reg.commit.CommitmentState` has, for the same reason:
-    `INVALID` is a finding about the artifact, `COULD_NOT_EVALUATE` is a
-    finding about the *check*, and an unchecked anchor must never read as a
-    checked one.
-    """
-
-    #: Every closed epoch's token parses, names this artifact's epoch head,
-    #: and chains to a supplied root.
-    VALID = "VALID"
-    #: A definite fault: a token's messageImprint is not this artifact's epoch
-    #: head, or a token's signature does not verify.
-    INVALID = "INVALID"
-    #: Nothing was learned: no receipts, an epoch with no receipt, a token
-    #: that does not parse, a chain that does not reach a supplied root, or no
-    #: roots offered. **Never resolves to VALID.**
-    COULD_NOT_EVALUATE = "COULD-NOT-EVALUATE"
-
-
-@dataclasses.dataclass(frozen=True)
-class AnchorCheck:
-    """The result of `verify_anchors`: a state, the reason, and the per-epoch
-    findings.
-
-    `bool(check)` raises, for `reg.commit.CommitmentCheck.__bool__`'s reason:
-    `if verify_anchors(...)` reads as "is this artifact anchored", and an
-    artifact whose tokens nobody checked is neither yes nor no.
-    """
-
-    state: AnchorState
-    reason: str
-    epochs: tuple[EpochAnchor, ...] = ()
-
-    def __bool__(self) -> bool:  # pragma: no cover - exercised via pytest.raises
-        raise TypeError(
-            "an AnchorCheck has three states and cannot be used as a bool. "
-            f"This one is {self.state.value}: {self.reason}. Compare .state "
-            "against AnchorState.VALID / INVALID / COULD_NOT_EVALUATE."
-        )
-
-    def describe(self) -> str:
-        """One line: the verdict and why."""
-        return f"{self.state.value} [{TSA_SCHEME}]: {self.reason}"
-
-
 def anchor_receipts(
     conn: sqlite3.Connection, *, scheme: str = TSA_SCHEME
 ) -> list[tuple[str, int, bytes]]:
     """Every anchor receipt under `scheme`: `(chain, epoch, receipt DER)`."""
-    try:
-        rows = conn.execute(
-            "SELECT chain, epoch, receipt FROM anchor_receipts "
-            "WHERE scheme = ? ORDER BY chain, epoch",
-            (scheme,),
-        ).fetchall()
-    except sqlite3.OperationalError:
-        # An artifact from before the table existed holds no receipts, which
-        # is a fact about the file and not a fault in it.
-        return []
-    return [(str(r["chain"]), int(r["epoch"]), bytes(r["receipt"])) for r in rows]
+    return _anchor_receipts(conn, scheme=scheme)
 
 
 def _load_roots(roots: Sequence[bytes]) -> list:
@@ -415,44 +249,21 @@ def _load_roots(roots: Sequence[bytes]) -> list:
 def verify_anchors(
     conn: sqlite3.Connection, roots: Sequence[bytes]
 ) -> AnchorCheck:
-    """Check every closed epoch's TSA anchor against the artifact it is in.
-
-    For each `(chain, epoch)` head the artifact holds, the receipt must exist,
-    parse as a granted RFC 3161 response, carry SHA-256 over this artifact's
-    head in its messageImprint, and — where `roots` are offered — its CMS
-    signature must chain to one of them, with certificates valid at the
-    token's own genTime.
-
-    Args:
-        conn: an artifact opened with `reg.store.connect`.
-        roots: DER-encoded trust roots the TSA chain is built against. Empty
-            means "no roots offered": imprints are still checked, signatures
-            are not, and no epoch can report better than COULD-NOT-EVALUATE.
-
-    Returns:
-        An `AnchorCheck`. `bool()` on it raises.
-    """
+    """Check every closed epoch's TSA anchor against the artifact it is in."""
     from rfc3161_client import PKIStatus, VerificationError, VerifierBuilder
 
-    try:
-        heads = [
-            (str(r["chain"]), int(r["epoch"]), bytes(r["head"]))
-            for r in conn.execute(
-                "SELECT chain, epoch, head FROM epoch_heads ORDER BY chain, epoch"
-            ).fetchall()
-        ]
-    except sqlite3.OperationalError:
+    heads = load_epoch_heads(conn)
+    if heads is None:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact has no epoch_heads table, so it was written before "
-            "epoch anchoring existed. That is not the same fact as a build "
-            "that anchored nothing, which carries the table and no receipts.",
+            "this artifact has no epoch_heads table.",
+            scheme=TSA_SCHEME,
         )
     if not heads:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact holds no epoch heads, so there is nothing an anchor "
-            "could witness.",
+            "this artifact holds no epoch heads.",
+            scheme=TSA_SCHEME,
         )
     receipts = {
         (chain, epoch): receipt
@@ -461,8 +272,8 @@ def verify_anchors(
     if not receipts:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact holds no RFC 3161 anchor receipts. Its chain "
-            "deters editing and does not deter re-issuance.",
+            "this artifact holds no RFC 3161 anchor receipts.",
+            scheme=TSA_SCHEME,
         )
 
     trust_roots = _load_roots(roots) if roots else []
@@ -572,23 +383,11 @@ def verify_anchors(
             )
         )
 
-    invalid = [f for f in findings if f.state is AnchorState.INVALID]
-    unknown = [f for f in findings if f.state is AnchorState.COULD_NOT_EVALUATE]
-    if invalid:
-        return AnchorCheck(
-            AnchorState.INVALID,
-            "; ".join(f.reason for f in invalid),
-            tuple(findings),
-        )
-    if unknown:
-        return AnchorCheck(
-            AnchorState.COULD_NOT_EVALUATE,
-            "; ".join(f.reason for f in unknown),
-            tuple(findings),
-        )
-    return AnchorCheck(
-        AnchorState.VALID,
-        f"{len(findings)} epoch heads witnessed, every token naming this "
-        "artifact's head and chaining to a supplied root.",
-        tuple(findings),
+    return aggregate_findings(
+        findings,
+        scheme=TSA_SCHEME,
+        valid_reason=(
+            f"{len(findings)} epoch heads witnessed, every token naming this "
+            "artifact's head and chaining to a supplied root."
+        ),
     )

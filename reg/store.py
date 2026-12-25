@@ -1,183 +1,4 @@
-"""The evidence graph's persistence layer: SQLite schema and write primitives.
-
-    from reg import store
-    conn = store.create("runs/contact.sqlite", record_tables=False)
-    store.insert_entity(conn, "obs_crate", "crate", geometry=disc)
-    cfg_id = store.insert_robot_config(conn, "cfg_0", "0.0,0.0", "0.0,0.0",
-                                       base_pose=None, base_pose_source=None)
-    edge_id = store.open_edge(conn, "SEPARATION", cfg_id, "obs_crate", t_start=0.0,
-                              min_distance=0.41)
-    store.extend_edge(conn, edge_id, t_end=2.98)
-
-WHY SQLITE AND WHY WKB
-----------------------
-docs/plan.md, Phase 5: the tables are small, the queries are interval joins and
-chain walks, and `sqlite3` is stdlib. That last part is not convenience — a
-single portable file with no external runtime is more credible as a thing handed
-to an assessor in three years than a format requiring a specific engine to be
-still installed. Geometry is stored as **WKB blobs** and every geometric
-operation happens in Python via shapely; SQLite is a container here, not a
-spatial database, and no query should ever try to reason about a blob.
-
-THE EDGE TABLE IS ONE TABLE ON PURPOSE
---------------------------------------
-Every edge type lands in `edge` with a `type` and a `layer`. Claim 3 is a query
-over the layer tag across *all* edges ("which of these answers depend on an
-uncertifiable perceiver"), and that query has to be one `WHERE layer = 'B'`
-rather than a union over however many tables exist by then. docs/lossiness.md
-Retained #9: "an untagged edge is an unusable edge."
-
-The caller never supplies the layer. It is derived from the edge type through
-`EDGE_SPECS` below, so a Layer B relationship cannot be written as Layer A by a
-caller in a hurry — which is precisely the mistake that would make Claim 3 read
-better than the truth.
-
-One edge type is the exception and it proves the rule: `HAS_ENVELOPE`'s layer is
-not a property of its type, because an envelope inherits the provenance of the
-`Limits` it was computed from and an ISO/TS 15066 speed cap is perception
-(issue #84). So its spec carries *both* layers, `open_edge` requires the caller
-to state which one — `reg.envelope.envelope_layer(limits)` — and an omission is
-a refusal rather than an `A`. The rule is the same rule: no layer tag is ever
-written by an omission.
-
-WHAT THE SCHEMA REFUSES
------------------------
-The `CHECK` constraints are not belt and braces; each one is a wrong answer that
-would otherwise be indistinguishable from a right one:
-
-* `t_end >= t_start` — a backwards interval matches no time window and would
-  silently drop out of every timeline query.
-* `layer IN ('A', 'B')` — see above.
-* metric presence keyed to edge type — an `INTERSECTS` with no `overlap_area`
-  answers "how much overlap" with `NULL`, and `NULL` compares false against every
-  threshold, so an incident reads as a non-incident.
-* geometry present exactly for entities whose geometry is time-invariant — see
-  `insert_entity`.
-* an envelope with neither geometry nor a `config_id` — an envelope row that
-  stores no polygon and does not say what it was computed from is a row nobody
-  can turn back into a region, and `reg.graph.envelope_at` would have to answer
-  "no envelope" for a frame that had one. See `insert_envelope`.
-* an `outer_radius` with no `config_id` — a radius is a distance about a centre,
-  and the configuration is what names the frame that centre is in (issue #166).
-  A radius about an unstated centre reads as a measurement and is not one.
-* an `outer_wkb` anywhere but where `geometry_wkb` and `outer_area` both are —
-  the retention rule for the outer boundary is `GEOMETRY_RETENTION`'s own
-  (issue #257), so a row it covers that carries no boundary has quietly stopped
-  answering pointwise, and one it excludes that carries a boundary is retention
-  no `meta` text states. See `insert_envelope`.
-* a `base_pose` with no `base_pose_source`, and either of them in an artifact
-  that states `meta[base_frame]` — a room-frame pose whose provenance nobody
-  stated, and a run claiming both that its base was bolted and that a localizer
-  put it somewhere.
-* an occurrence outside the vocabulary, or one whose entity or metric does not
-  match what its type is — see `OCCURRENCE_SPECS` and `insert_occurrence`.
-
-THE RECORD TABLES STORE WHAT THE RECORD CARRIES, AND NOTHING DERIVED
---------------------------------------------------------------------
-`declaration` and `verdict` (issue #45) hold the Milestone 3 records verbatim:
-every field, including `prev_hash` and `mac`, exactly as the record was signed.
-This module **never re-signs and never re-hashes**. It holds no keys, so it
-cannot check a MAC at all — and that is the property that matters, because a
-store that could recompute a MAC is a store that can quietly repair a broken
-chain, which is precisely what the chain exists to make visible. A record whose
-MAC does not match is stored, and `read_declarations` / `read_verdicts` hand back
-a record that still fails verification under the key that signed the original.
-`tests/test_graph.py` asserts that persistence does not launder it.
-
-Reconstruction is therefore byte-exact by construction: text columns for the
-hashes and the ids, `REAL` for the two floats (an IEEE-754 double round-trips
-through SQLite unchanged), and the WKB stored as the record's own bytes rather
-than re-serialized through shapely — a second rendering of the same polygon is
-the same region and a different preimage.
-
-THE OCCURRENCE TABLE IS A SECOND RESOLUTION, NOT A SECOND ARTIFACT
-------------------------------------------------------------------
-Issue #35 added `occurrence` beside `edge`. It is the same run at DSSAD's
-event-level granularity — a flag, a reason, a timestamp good to a stated
-resolution, and the software version present at the event (docs/prior-art.md
-§9) — and it is **additive**: nothing above it changed, and every query that
-read the edge layer before still reads it. `reg.bench --resolution` measures
-what each of the two costs and which questions each can still answer, which is
-what Claim 1 became after issue #30 refuted its original form.
-
-ENCODING IS NOT RETENTION
--------------------------
-Two things here are decisions about *how* the file is written and about nothing
-else: `PAGE_SIZE`, and the fact that `RECORD_SCHEMA` is applied only when the
-build was handed a record stream (issue #54). Neither changes a column, a row,
-an answer or a tolerance docs/lossiness.md advertises, and neither bumps
-`SCHEMA_VERSION` — a reader does not have to know either one to read the file.
-The line to hold is that the second must not become a retention decision by
-accident: "this build was given no record stream" and "a run that produced no
-records" are different facts (issue #48), the absent tables say neither of them,
-and `meta[attestation_records]` says which — before any reader reaches a row.
-
-NODE IDENTITY IS ONE TABLE, AND JOINS CARRY THE INTEGER (ISSUE #55)
---------------------------------------------------------------------
-`node` holds `(node_key, node_id)` and nothing else: the readable identifier
-every report cites, and the INTEGER surrogate every join and every index carries.
-A `robot_config`, an `envelope`, an `entity`, an `occurrence`, a `declaration`
-and a `verdict` row are all keyed on that surrogate, and `edge.src_key` /
-`edge.dst_key` are it.
-
-**This is a storage decision, not a retention one, and emphatically not a change
-to the wire.** `env_08192d8f17313b39` is 20 B; every edge carries two endpoints
-and three indexes carry the same text again, which measured ~128 B/edge of
-identifier at 301 frames — and identifier text is what dominates once #54's
-fixed costs have amortised away. What the change may not do is cost an
-identifier: every function here still takes and still returns the readable id,
-`envelope_row` renders the hash back to the hex it was handed, and an incident
-report cites `declared_violation-verdict-00150` exactly as it did before. An
-artifact whose report cites integers is worse evidence than one that costs a few
-more bytes.
-
-WHY IDENTITY IS ITS OWN TABLE RATHER THAN A COLUMN PER KIND. A `FOLLOWS` edge
-naming a record this artifact no longer holds is the *second* witness to a
-deleted record (`reg.chain._dangling_links`), and it is only evidence if it can
-still say **which** record is missing. A surrogate that lived on the record row
-would be deleted along with it, and the dangling link would come back naming
-nothing — a tamper check that quietly stopped working, which is exactly what an
-encoding change is most likely to break. The `node` row survives the payload row,
-so the link still names the record that was removed.
-
-`node_id` is unique across every kind, not per table. That is stricter than the
-old per-table primary keys and deliberately so: `_insert_node` already refused
-two different things sharing one id inside a table, and the same collision across
-two tables was previously invisible. It is a loud `StoreError` now.
-
-`envelope_hash` is stored as its 32 raw bytes rather than as 64 hex characters,
-for the same reason and under the same rule: `insert_envelope` takes the hex
-digest `reg.envelope.envelope_hash` produces, `envelope_row` hands the same hex
-back, and only the column between them is narrower. It is also checked — a hash
-that is not 32 bytes of lowercase hex is refused rather than stored, because a
-truncated digest compares unequal to everything and would read as "this envelope
-changed" on every frame.
-
-**The canonical serialization has not moved.** Nothing here touches a MAC
-preimage: `reg.chain` canonicalizes the record's own fields, this module stores
-those fields as it was handed them, and `read_declarations` / `read_verdicts`
-reconstruct the same bytes. `tests/test_graph.py` signs a declaration and a
-verdict, persists them, reads them back and verifies — the test that fails if
-this paragraph ever stops being true.
-
-DETERMINISM
------------
-Same inserts in the same order produce the same file, byte for byte. Nothing here
-writes a clock, a path, a hostname or a `rowid` derived from anything but
-insertion order, and `tests/test_graph.py` builds the same stream twice and
-compares bytes. If you add a column, add one whose value is a function of the
-input stream.
-
-`build_environment` is the one block that is a function of the *machine* rather
-than of the stream, and it does not weaken that (issue #200). Two builds on one
-machine record the same six strings, which is the whole of what AGENTS.md rule 2
-claims — determinism *within* an architecture — and it is why the record is a
-version and a machine class rather than a hostname or a path, both of which
-differ between two checkouts on one machine while nothing about the geometry
-does. Across machines the values differ, and that is the point: the file says
-which machine, so a recomputation that disagrees can be told from one run
-somewhere else.
-"""
+"""The evidence graph's persistence layer: SQLite schema and write primitives."""
 
 from __future__ import annotations
 
@@ -273,168 +94,8 @@ __all__ = [
     "from_hash",
 ]
 
-#: Bumped whenever a table, column or constraint changes. It is written into
-#: `meta` so a reader that meets an unfamiliar artifact can say it does not
-#: understand it, rather than querying a column that has since changed meaning
-#: and getting a confident wrong answer.
-#:
-#: 2: `envelope.geometry_wkb` became nullable and `envelope.config_id` arrived.
-#: A v1 reader meeting a v2 file would read a NULL geometry as "no envelope"
-#: rather than as "recompute it" (issue #28, docs/lossiness.md Discarded #9),
-#: which is exactly the confident wrong answer the version exists to prevent.
-#:
-#: 3: the `timestep` table is gone and `HAS_ENVELOPE` runs `RobotConfig ->
-#: Envelope` (issue #29, docs/lossiness.md Discarded #10). A v2 reader meeting a
-#: v3 file would find `HAS_ENVELOPE` intervals covering only part of the run and
-#: read the gaps as "the robot had no envelope then" rather than as "that frame
-#: is not retained"; same confident wrong answer, one level up.
-#:
-#: 4: the `occurrence` table arrived (issue #35) — the DSSAD-aligned event layer,
-#: additive beside the edges and replacing none of them. A v3 reader meeting a v4
-#: file cannot see it at all, so every question the occurrence layer answers
-#: would come back "this artifact records no such thing" rather than "this reader
-#: does not understand this artifact".
-#:
-#: 5: the `declaration` and `verdict` tables arrived with the `DECLARED`,
-#: `ADJUDICATED`, `ENFORCED` and `FOLLOWS` edges and the five enforcement
-#: occurrence types (issue #45) — Milestone 3's records become queryable
-#: evidence. `envelope.horizon` became nullable in the same change, because a
-#: clamped bound is the region a verdict applied at an instant and the `Verdict`
-#: record states no horizon for it. A v4 reader meeting a v5 file would read
-#: `horizon` as always present and would not see the attestation layer at all,
-#: so "this run had no verdicts" and "this reader cannot see verdicts" would be
-#: the same answer.
-#:
-#: 6: node identity moved into the `node` table and every join and index carries
-#: its INTEGER surrogate, and `envelope.envelope_hash` became a 32-byte BLOB
-#: (issue #55). A v5 reader meeting a v6 file would look for `edge.src_id` and
-#: `entity.entity_id`, find neither, and — because it would find `edge` and
-#: `entity` — have no way to tell "this artifact holds no such relationship"
-#: from "these columns are somewhere else now". The readable identifiers are all
-#: still in the file and every function in this module still speaks them; it is
-#: the *columns* a v5 reader would be wrong about, which is precisely what the
-#: version exists to stop.
-#:
-#: 7: `edge.layer` on a `HAS_ENVELOPE` row stopped being a restatement of the row
-#: type (issue #84). It now carries the provenance of the `Limits` the envelope
-#: was computed from — `A` for a datasheet bound, `B` for one derived from a
-#: perceiver, an ISO/TS 15066 speed cap being the case that matters — and `meta`
-#: gained `limits_source` to record which. No table and no column changed, and
-#: the bump is not for the key: it is for the *meaning*. A v6 reader derives the
-#: layer of a `HAS_ENVELOPE` edge from its type, so on a file built from derived
-#: limits it would answer "certifiable" about an answer this file says is not —
-#: the confident wrong answer, about the one column Claim 3 is a query over. In
-#: the other direction a v7 reader meeting a v6 file cannot tell an artifact
-#: whose limits were proprioceptive from one whose provenance nobody recorded,
-#: and `connect` refusing it is that could-not-evaluate rather than a default.
-#:
-#: 8: `occurrence.date` and `occurrence.t_utc` arrived, and `meta` gained
-#: `run_start_utc`, `unit_id`, `operator_id` and the `commitment` block (issue
-#: #83). A v6 reader meeting a v7 file would see occurrence timestamps and read
-#: them as run-relative floats with no wall clock behind them — which is what
-#: they were — and would report an artifact as uncommitted because it does not
-#: know the key that says otherwise. Both are the confident wrong answer the
-#: version exists to prevent, and the second is the worse one: "uncommitted" is
-#: a finding about the artifact and "I cannot see the commitment" is not.
-#:
-#: 9: `envelope.outer_area` and `envelope.outer_radius` arrived (issue #82). A
-#: `computed` envelope is an *under*-approximation, and until now the artifact
-#: retained nothing that bracketed it from the other side, so "how good is the
-#: sampled envelope" was a question only a benchmark could answer and only for a
-#: run somebody still had. These two scalars are the horizon-limited **outer**
-#: reachable set for the same frame — `reg.envelope.outer_envelope`, area and
-#: radius — and they turn the bracket into evidence in the file. The geometry is
-#: *not* retained: it is recomputable from the `robot_config` and the horizon
-#: this row already names, and a polygon a frame would have put WKB back into a
-#: retention figure that the incremental rule spent issues getting down. A v8
-#: reader meeting a v9 file sees the inner area and has no way to tell an
-#: artifact that brackets it from one that never did, which is the same confident
-#: wrong answer every other bump here is about.
-#:
-#: 10: `robot_config` gained `base_pose` and `base_pose_source`, `meta` gained
-#: `base_frame`, and a retained `outer_radius` now requires the `config_id` that
-#: states the frame it is measured about (issue #166, docs/mobile-base.md §4
-#: item 4). Two things a v9 reader would be confidently wrong about, and they are
-#: different failures. **The polygon.** A v9 file's `geometry_wkb` may be NULL
-#: because the envelope is a function of the `robot_config` a row names plus four
-#: numbers in `meta` — an argument that holds only while the base is bolted down,
-#: and a v9 reader meeting a v10 file whose config states a pose would recompute
-#: that envelope **at the origin, for a robot that was somewhere else**, and
-#: return it as the region in force. **The radius.** `outer_radius` was a radius
-#: about a centre nothing in the file named; it was globally known to be the
-#: origin, which stops being a fact the moment a row can say otherwise. In the
-#: other direction a v10 reader meeting a v9 file cannot tell an artifact whose
-#: base was bolted at the origin from one that never said where its radii are
-#: measured from, and `connect` refusing it is that could-not-evaluate rather
-#: than an origin assumed on the file's behalf.
-#:
-#: 11: `meta` gained the six environment keys — the interpreter, numpy, shapely,
-#: GEOS and the platform's system and machine (issue #200,
-#: docs/limitations.md §12 gap 2). No table and no column changed, and the bump
-#: is not for the keys: it is for what a reader does with a NULL
-#: `geometry_wkb`. A v10 reader recomputes a discarded polygon and returns it as
-#: the region in force, on an argument — *it is a deterministic function of the
-#: row and four numbers in `meta`* — that issue #175 measured to be true only
-#: **within** an architecture. Meeting a v11 file it would ignore the environment
-#: the file records, recompute anyway, and hand back a region whose disagreement
-#: with the stored one it cannot attribute; the file contains exactly what would
-#: have told it not to. That is the confident wrong answer, and it is the same
-#: shape as v10's: a recomputation that is sound under a condition, run where the
-#: condition does not hold. In the other direction a v11 reader meeting a v10
-#: file cannot tell an artifact built on its own platform from one built
-#: somewhere else, and `connect` refusing it is that could-not-evaluate rather
-#: than this machine assumed on the file's behalf.
-#: 13: `edge_layer_basis` arrived (issue #252, docs/limitations.md §12 gap 1)
-#: and `reg.envelope.envelope_layer` became the weakest of its inputs rather
-#: than of one of them. Every tagged edge now records **what its tag was
-#: computed from** — one row per input, each naming the input, the value it had
-#: in this build, where it was read, and the layer that input alone admits — and
-#: `open_edge` refuses an edge whose tag disagrees with that basis. Two things a
-#: v12 reader would be confidently wrong about, and the second is the worse one.
-#: **The table.** It cannot see `edge_layer_basis` at all, so *this file does
-#: not say what its tags were computed from* and *this reader cannot see what it
-#: says* are the same answer to it — which is the assertion this whole track
-#: exists to remove. **The tag.** A v12 `HAS_ENVELOPE` tag follows
-#: `Limits.source` and a posed configuration, and nothing else; a v13 tag also
-#: follows the provenance of the base velocity the outer set was integrated
-#: from (issue #156, docs/limitations.md §11). So a v12 reader meeting a v13
-#: file would read a `B` on an envelope whose limits are a datasheet's and whose
-#: configuration is bolted as a tag somebody got wrong, when it is the tag
-#: following a perceiver that reached the bound through a *value*. In the other
-#: direction a v13 reader meeting a v12 file cannot tell an artifact whose tags
-#: were checked against a basis from one that carries no basis to check them
-#: against, and `connect` refusing it is that could-not-evaluate rather than a
-#: basis assumed on the file's behalf.
-#:
-#: 14: `envelope.outer_wkb` arrived (issue #257, option C of #228). The outer
-#: reachable set's boundary is retained where `reg.graph.GEOMETRY_RETENTION`
-#: already keeps the inner polygon — the two ends of the run, every relationship
-#: transition, every posed frame — and nowhere else. **What a v13 reader would
-#: be confidently wrong about is what the file can answer, and in both
-#: directions.** Asked *could the robot have reached (x, y)*, a v13 reader has
-#: `outer_radius` and no boundary column, so it answers *not at that distance*
-#: and reports the pointwise question as one this artifact does not carry — on a
-#: v14 file that carries the exact region at every frame an `INTERSECTS` or
-#: `CONTACT` edge anchors, which is where an incident report asks. That is a
-#: readable answer reported as an absent one, and the assertion
-#: docs/self-describing.md exists to remove. In the other direction the boundary
-#: is a *retention rule*, not a column: a v14 reader meeting a v13 file cannot
-#: tell an artifact that retained no boundary from one whose build predates the
-#: rule, and `connect` refusing it is that could-not-evaluate rather than a
-#: recomputation run on the reader's own machine and returned as the file's.
 SCHEMA_VERSION = 15
 
-#: What each version changed, one line each, keyed by the version it arrived in.
-#: The comment block above is the argument; this is the part a **refusal** can
-#: quote, and `connect` quotes it.
-#:
-#: WHY THE GATE NAMES THE CHANGE. "This build understands version 10" tells a
-#: reader that their build is wrong and not *what about the file* they would have
-#: been wrong about — and that second half is the only part that says whether the
-#: artifact is readable by anything they have. A version gate that cannot say
-#: what changed is a refusal a reader can only respond to by upgrading blind.
-#: `tests/test_graph.py` asserts every version from 2 up is named here, so a bump
-#: that forgets its line fails rather than silently narrowing the message.
 SCHEMA_CHANGES: dict[int, str] = {
     2: "envelope.geometry_wkb became nullable and envelope.config_id arrived",
     3: "the timestep table went and HAS_ENVELOPE runs RobotConfig -> Envelope",
@@ -480,96 +141,11 @@ SCHEMA_CHANGES: dict[int, str] = {
     "row whose states are derived against that table",
 }
 
-#: `meta` keys this module owns. Everything else in `meta` belongs to whoever
-#: wrote it; these are the ones a reader may rely on.
 META_SCHEMA_VERSION = "schema_version"
 META_FRAME_PERIOD = "frame_period_s"
 
-#: The frame every `robot_config` in this artifact that states **no** base pose
-#: is measured in, as `x,y,theta` (issue #166). It is what makes a retained
-#: `outer_radius` a radius about a centre somebody named.
-#:
-#: **A mounting fact, and it is written because a caller stated it.** For every
-#: fixture in this repository the base is bolted at the origin and the builder
-#: passes `reg.kinematics.ORIGIN_FRAME` — the value `grep ORIGIN_FRAME` lists as
-#: the places this repository assumes a base that does not move — so what lands
-#: here is that frame written down, not a frame this module chose. Absent is a
-#: **could-not-evaluate**: a file whose configs state no pose and whose meta
-#: states no frame holds radii about a centre nobody wrote down, and no reader
-#: may resolve that to the origin. `reg.graph.envelope_frame` is the reader that
-#: refuses.
-#:
-#: **It is exclusive with a per-config pose.** A run whose base drove has no one
-#: frame its configs are measured in, so `insert_robot_config` refuses a
-#: `base_pose` in an artifact that states this key. The two are different claims
-#: — *the base was bolted here* and *the base was here at this instant, and a
-#: localizer says so* — and an artifact making both would leave every reader to
-#: pick one.
 META_BASE_FRAME = "base_frame"
 
-#: The environment the geometry in this artifact was computed in (issue #200).
-#:
-#: **This is a buildinfo, and the word is borrowed rather than coined.** The
-#: Reproducible Builds project defines a build as reproducible *given the same
-#: source, build environment and build instructions* — reproducibility is a
-#: property relative to a **stated** environment, not one an artifact has by
-#: itself — and the environment record is a **buildinfo**, a plain key–value
-#: block naming the dependencies and their versions *as far as the build
-#: actually uses them* (docs/prior-art.md §27). C2PA carries the same idea one
-#: layer up in `claim_generator_info`, which records a claim generator's name,
-#: version and operating system inside the hash-bound manifest (§28). The
-#: content below is adopted from that practice and not derived here: a list
-#: reasoned out from first principles would be the same list with no provenance
-#: and nobody maintaining it.
-#:
-#: **The deviation, stated as one.** A buildinfo is deliberately *a separate
-#: build product*, so that an archive can distribute it beside the artifact to
-#: whoever wants to rebuild. These keys go **inside** `meta` instead, and the
-#: reason is Claim 2: audit questions are answered from the graph alone, with no
-#: access to anything else, which is a stronger requirement than the practice
-#: has. The pattern is docs/prior-art.md §5's PROFIsafe deviation — a deliberate
-#: departure, stated precisely, with its reason. What it costs is that the
-#: environment is inside the thing it describes: it cannot be handed to a
-#: rebuilder without the artifact, and it is descriptive `meta` rather than
-#: anything the chain signs, so a party who can rewrite the file can rewrite its
-#: environment too (docs/self-describing.md §7 question 3 holds that decision).
-#:
-#: **Why each key and not the others.** The rule is the practice's own: minimise
-#: to what the computation depends on rather than enumerate the world. Each one
-#: below is here because a change in it can change the geometry:
-#:
-#: * `env_python_version` — CPython's `math.sin`, `math.cos` and `math.hypot`
-#:   place every arc vertex in `reg.envelope`, and `float.__repr__` renders every
-#:   number `reg.graph` writes into this table.
-#: * `env_numpy_version` — `np.cos` and `np.sin` in
-#:   `reg.kinematics.forward_kinematics` place every link endpoint, and numpy's
-#:   loops for them have changed between releases.
-#: * `env_shapely_version` — the layer that buffers, simplifies and encodes
-#:   every polygon in the file.
-#: * `env_geos_version` — the C library that actually does the union, the
-#:   intersection and the area, and it is **not** implied by the shapely version:
-#:   two wheels of one shapely release bundle different GEOS builds.
-#: * `env_platform_system` and `env_platform_machine` — the pair issue #175
-#:   measured a divergence across. Hex-float tables captured on x86_64 Linux
-#:   differ in their last bits on arm64 Darwin, because `sin`, `cos` and a GEOS
-#:   build are the platform's and not IEEE-754's.
-#:
-#: **What is left out, and one omission is load-bearing.** No hostname, no build
-#: path, no user, no locale, no timezone, no umask: nothing here reads one — the
-#: single absolute time in an artifact is declared by the caller (issue #83) —
-#: so recording them would enumerate rather than minimise, and each would vary
-#: between two checkouts on one machine without anything about the geometry
-#: varying. **The C library version is the omission that would change the
-#: geometry and is left out anyway.** `math.sin` is glibc's on Linux, so two
-#: builds agreeing on all six keys can still have been linked against different
-#: libms; `platform.libc_ver()` cannot be used to close that, because it reports
-#: `('', '')` on macOS and under musl, and a key that is empty on some platforms
-#: would mean both *this build could not tell* and *this platform has no glibc*
-#: — while a build that refused when it came back empty would refuse to write an
-#: artifact on those platforms at all. So the hole is stated rather than papered
-#: over: matching environments here are a necessary condition for a
-#: bit-identical recomputation and not a sufficient one
-#: (docs/lossiness.md *Discarded* #9, docs/limitations.md §1).
 META_ENV_PYTHON = "env_python_version"
 META_ENV_NUMPY = "env_numpy_version"
 META_ENV_SHAPELY = "env_shapely_version"
@@ -577,27 +153,6 @@ META_ENV_GEOS = "env_geos_version"
 META_ENV_PLATFORM_SYSTEM = "env_platform_system"
 META_ENV_PLATFORM_MACHINE = "env_platform_machine"
 
-#: The buildinfo's keys, in the order `build_environment` reports them. A reader
-#: consults this rather than a second list of its own: an environment block that
-#: is missing one key is a could-not-evaluate, and it can only be seen to be
-#: missing against a list somebody keeps.
-#:
-#: **Recording a key and acting on it are different decisions, and the second is
-#: stated too.** All six are written; not all six make `reg.graph.envelope_at`
-#: refuse a recomputation. Which do is `reg.graph.RECOMPUTE_ENVIRONMENT_KEYS`
-#: and which do not is `reg.graph.RECORDED_ONLY_ENVIRONMENT_KEYS` — two literal
-#: tuples that partition this one, checked by
-#: `tests/test_graph.py::test_the_recorded_keys_are_partitioned_into_compared_and_recorded_only`,
-#: with the argument for the split written beside each. They live there and not
-#: here because the module that acts is where a decision to act belongs, and
-#: because this module must not import the one that reads it.
-#:
-#: **Adding a key here is therefore two lines of work, and the second is the
-#: one that matters.** A key added to this tuple and to neither of those is
-#: recorded and silently not compared — the state issue #241 found numpy had
-#: been left in for two milestones, in the library that places every link
-#: endpoint. The partition test is what makes the omission fail at the time
-#: rather than be noticed by a reader of the artifact.
 ENVIRONMENT_KEYS = (
     META_ENV_PYTHON,
     META_ENV_NUMPY,
@@ -607,183 +162,33 @@ ENVIRONMENT_KEYS = (
     META_ENV_PLATFORM_MACHINE,
 )
 
-#: How wide an `envelope_hash` is, in bytes. `reg.envelope.envelope_hash` is a
-#: SHA-256, so this is 32 — and it is checked on the way in rather than assumed,
-#: because a digest that is not the full width compares unequal to everything and
-#: would read as "the envelope changed" on every frame of the run.
 HASH_BYTES = 32
 
-#: The SQLite page size every artifact is created with, in bytes (issue #54).
-#: **An encoding decision, not a retention one.** It changes no column, no row
-#: and no answer; `SCHEMA_VERSION` is deliberately not bumped for it, because a
-#: reader does not need to know the page size to read the file — SQLite reads it
-#: out of the header.
-#:
-#: WHY IT IS NOT SQLITE'S 4096 DEFAULT. Most objects in an artifact this size
-#: occupy one page whatever they hold, so padding dominates: `sustained_overlap`
-#: at 301 frames spread 172 KB over 42 pages, many of them holding a single row.
-#: At 1024 the same build is 65% of that, and every scenario fixture measured
-#: between 64% and 72%.
-#:
-#: **AND WHERE IT STOPS PAYING.** The trade reverses as the tables grow past a
-#: page, and it was measured until it did: on `long_run`, 1024 is 67% of the
-#: default at 301 frames, 85% at 1,000, 97% at 3,000 and **102% — a loss — at
-#: 10,000**. 512 reverses harder (104% at 10,000) and 2048 barely moves in
-#: either direction. 1024 is chosen because it is the best value at every
-#: length once the file is gzipped and never the worst on disk; a run long
-#: enough to care is a run whose pages are full, where the whole question stops
-#: mattering to within a couple of percent. The full table is in issue #54's PR.
-#:
-#: WHAT IT IS NOT WORTH. Gzipped, the same change is worth a small fraction of
-#: what it is worth on disk at short lengths — 97.5% against 65.5% on
-#: `sustained_overlap` — because most of what it removes is padding gzip
-#: already removes. The benchmark headline divides gz(CSV) by *on-disk* SQLite,
-#: so this flatters the headline more than it helps whoever stores the file.
-#: Past a few thousand frames that inverts: on disk it costs a little and
-#: gzipped it saves ~6%, which is the number an assessor's disk actually sees.
-#:
-#: It must be set **before any table is created** — SQLite fixes the page size
-#: at file creation, and a `PRAGMA` after the first page is written is silently
-#: ignored. `create` reads it back and refuses the file if it did not take.
 PAGE_SIZE = 1024
 
-#: Envelope `source` vocabulary, from docs/plan.md Phase 5. Fixed and small, so
-#: an out-of-vocabulary source is a detectable fault rather than a new category
-#: nobody agreed to. Only `computed` is produced in this milestone; `declared`
-#: and `clamped` arrive with `declare/` and `enforce/`, and all three are
-#: retained separately because "a clamp is only legible if the declared and the
-#: computed bound both survive" (docs/lossiness.md Retained #8).
 ENVELOPE_SOURCES = ("computed", "declared", "clamped")
 
-#: The `base_pose_source` vocabulary, derived from `reg.types.PoseSource` rather
-#: than written out again — a second list is how the two drift apart, and a
-#: provenance the schema accepts but the type does not is a value nothing
-#: downstream can read.
-#:
-#: **Neither member decides a layer, and no function here maps one to a layer.**
-#: A room-frame pose is Layer B structurally on both provenances
-#: (docs/sufficiency.md §5.6), so what makes an edge resting on a posed config
-#: Layer B in `open_edge` is the *presence* of a pose and never its source.
-#: `tests/test_layer_boundary.py::test_no_function_in_reg_maps_a_pose_provenance_to_a_layer`
-#: is what keeps that true here as well as in `reg.types`.
 POSE_SOURCES: tuple[str, ...] = tuple(source.value for source in PoseSource)
 
 
-#: The node kinds a chain link may join. `FOLLOWS` is the one edge type whose
-#: endpoints are polymorphic: declarations chain among themselves under the
-#: policy key, and the enforcement key signs **two** record kinds that share one
-#: chain — a verdict and the acknowledgment that clears the passivation it
-#: caused (issue #247). So the same edge type runs `Declaration -> Declaration`
-#: in one chain and any of `Verdict -> Verdict`, `Acknowledgment -> Verdict` and
-#: `Verdict -> Acknowledgment` in the other. A separate edge type per chain
-#: would make "walk the record chain" two queries that have to be kept in step,
-#: and a separate one per *record kind* would make it four.
 RECORD_KINDS: frozenset[str] = frozenset(
     {"Declaration", "Verdict", "Acknowledgment"}
 )
 
 
-#: The layers `HAS_ENVELOPE` may carry, and the reason `EdgeSpec.layer` is not
-#: always one value (issue #84).
-#:
-#: An envelope's layer is not a property of its edge type alone. It is decided by
-#: the provenance of the `Limits` it was computed from: proprioceptive bounds
-#: give a Layer A region, bounds derived from something perceived — an ISO/TS
-#: 15066 speed-and-separation cap on `qd_max` — give a Layer B one.
-#: `reg.envelope.envelope_layer` is the single place that mapping lives, and a
-#: caller opening one of these edges has to state what it returned. Stating it is
-#: the enforcement: an omitted layer is a refusal, so a build that never thought
-#: about provenance cannot write a Layer A tag by default.
 LAYER_FROM_LIMIT_SOURCE: frozenset[Layer] = frozenset({"A", "B"})
 
 
 @dataclass(frozen=True)
 class EdgeSpec:
-    """What one edge type is: its layer, its endpoints, and its metric column.
-
-    This table is the single definition of the edge vocabulary. `open_edge`
-    reads the layer and the endpoint kinds off it rather than taking them from
-    the caller, so there is no call site at which they can be got wrong.
-
-    An endpoint may be a `frozenset` of kinds instead of one kind, for an edge
-    type whose endpoints genuinely vary — `FOLLOWS`, and only `FOLLOWS`. The
-    caller then states the kind and `open_edge` refuses anything outside the set.
-
-    The *layer* may be a `frozenset` in the same way, and for one edge type only:
-    `HAS_ENVELOPE`, whose layer follows `Limits.source` rather than its type
-    (`LAYER_FROM_LIMIT_SOURCE`). A fixed layer is still never the caller's to
-    supply, and a varying one has no default to fall back on — those are the same
-    rule, which is that no layer tag is ever written by an omission.
-    """
+    """What one edge type is: its layer, its endpoints, and its metric column."""
 
     layer: Layer | frozenset[Layer]
     src_kind: str | frozenset[str]
     dst_kind: str | frozenset[str]
-    #: The one metric column this edge type carries, or `None` if it carries
-    #: none. Presence is enforced both here and by a `CHECK` in the schema.
     metric: str | None
 
 
-#: The edge vocabulary (docs/plan.md Phase 5, issues #14 and #45).
-#:
-#: `HAS_ENVELOPE` is Layer A **when the limits it was computed from are** — an
-#: envelope is computed from proprioception and actuation limits alone
-#: (`reg.envelope`), and the actuation limits are the half that can be derived
-#: from a perceiver (`LAYER_FROM_LIMIT_SOURCE`, issue #84). Every artifact this
-#: repository builds is Layer A here, because `reg.world.LIMITS` is a datasheet.
-#: `INTERSECTS`, `SEPARATION` and `CONTACT` are Layer B without exception,
-#: because each one names an entity, and where an entity is comes from perception
-#: in any real system.
-#:
-#: **The five attestation edges are Layer A, every one of them, and not one names
-#: an `Entity`.** That is not a coincidence and it is not a convenience: it is
-#: the asymmetry docs/sufficiency.md §2 is about. A declaration is a statement
-#: the policy made about itself, a verdict is enforcement's finding about a
-#: commanded action, the bound in each case is a region computed from `Limits`
-#: and proprioception, and the chain link is a fact about the record. None of it
-#: needs to know where anybody is standing — so every attestation answer in this
-#: artifact survives an uncertifiable perceiver, while every answer about who was
-#: near the robot does not. `tests/test_graph.py::
-#: test_layer_b_is_exactly_the_entity_naming_edges` holds the line: an edge that
-#: names an `Entity` is Layer B whatever its author intended.
-#:
-#: **`ACKNOWLEDGED` is Layer A, and *naming no entity* is not the argument for
-#: it** (issue #247, docs/sufficiency.md §5.10). A person is involved in an
-#: acknowledgment, and a person being involved must never be what decides a
-#: layer — that would be the taxonomy pattern-matching on who appears instead of
-#: reasoning about what an answer inherits. The argument is that an
-#: acknowledgment is **attestation-shaped**: it is a signed record of what a
-#: party stated, and its failure modes are the chain's — who held the key,
-#: whether the record was truncated, whether it was reordered — not a
-#: perceiver's. That is the same argument that makes `DECLARED`, `ADJUDICATED`,
-#: `ENFORCED` and `FOLLOWS` Layer A. What would overturn it is an acknowledgment
-#: whose *content* is a perceiver's output — an operator confirming *the cell is
-#: clear* on the strength of a sensor — which would inherit that perceiver; this
-#: schema holds no such record and `Acknowledgment` has no field that could
-#: carry one.
-#:
-#: **AND *NAMES NO ENTITY* IS NOT THE SAME AS *DEPENDS ON NOTHING OUTSIDE THE
-#: ROBOT*, WHICH IS ISSUE #166.** Where the base is comes from localization, and
-#: a `robot_config` row may now say so (`base_pose`). Nothing in that sentence
-#: names an entity, and none of `base_pose`, `x`, `y` or `theta` is a word a
-#: world-word check could hold against — so an edge resting on a posed
-#: configuration is a Layer A tag on an answer that inherits a perceiver,
-#: arriving by a door the paragraph above cannot see. `open_edge` reads the
-#: pose off the endpoint and refuses the `A`: `HAS_ENVELOPE`, whose layer is
-#: stated, must be stated `B`, and a type whose layer is a fixed `A` is refused
-#: outright rather than relabelled, because reclassifying the attestation edges
-#: is a change to what this project claims and not a call site's to make
-#: (docs/sufficiency.md §5.8).
-#:
-#: `HAS_ENVELOPE` runs `RobotConfig -> Envelope` and not `Timestep -> Envelope`
-#: (issue #29). docs/plan.md Phase 5's table originally said `Timestep`; it now
-#: records the change, and so does this line, because it is a decision and not a
-#: slip. The envelope is a deterministic function of the configuration it was
-#: computed from, so the configuration is the thing it *has an envelope of*, and
-#: the edge's own `t_start`/`t_end` are where time lives. A `Timestep` node was a
-#: second, denser representation of time sitting beside the interval
-#: representation that does the work — one row per frame, which is exactly what
-#: the incremental principle forbids.
 EDGE_SPECS: dict[str, EdgeSpec] = {
     "HAS_ENVELOPE": EdgeSpec(
         LAYER_FROM_LIMIT_SOURCE, "RobotConfig", "Envelope", None
@@ -799,56 +204,16 @@ EDGE_SPECS: dict[str, EdgeSpec] = {
 }
 
 
-# --------------------------------------------------------------------------
-# THE LAYER BASIS (issue #252, tier 4 of docs/self-describing.md §8, closing
-# docs/limitations.md §12 gap 1).
-#
-# WHAT A `layer` TAG SAID BEFORE THIS. `A` or `B`, and nothing in the file said
-# what it was computed **from**. A reader could read it and not check it, which
-# is the assertion the self-describing track exists to remove — and the tag can
-# be wrong in a way no other column contradicts, because since issue #163 the
-# outer set integrates `state.base_vel` and since issue #156 a `BaseVelocity`
-# may be `DERIVED`.
-#
-# THE GRANULARITY IS PER EDGE, AND IT WAS MEASURED (issue #249). Per envelope is
-# cheaper in bytes and loses on every other axis: it answers 84 of a transition
-# view's 9,724 tagged edges, costs 3.8x per edge answered, and — the half that
-# decided it — **cannot express the case the basis exists for**. Envelope rows
-# deduplicate on `(envelope_hash, source, horizon)` while the pose taint is read
-# off the *edge's own endpoint* below, so two `HAS_ENVELOPE` edges over one
-# envelope row whose bases differ get one basis between them and one of them is
-# misstated. A reader who consults a misstatement is worse off than one who
-# consults silence. PR #251 carries the table.
-#
-# EACH ROW CARRIES THE LAYER THAT INPUT ALONE ADMITS, AND THAT IS NOT
-# REDUNDANT. It is what makes the tag checkable *from the file* rather than from
-# a vocabulary the reader has to already hold: `layer_from_basis` is the whole
-# check, and it is arithmetic over rows. It is also what keeps one mapping in
-# one place — `reg.envelope` decides what a `LimitSource` and a `VelocitySource`
-# admit, this module decides what an edge type and a stated pose admit, and
-# neither re-derives the other's answer in order to verify it.
-# --------------------------------------------------------------------------
-
-#: Where a tagged edge's basis lives, one row per input.
 EDGE_BASIS_TABLE = "edge_layer_basis"
 
-#: The edge type, which fixes the layer for every type but `HAS_ENVELOPE`.
 BASIS_EDGE_TYPE = "edge_type"
 
-#: `Limits.source`, which decides `HAS_ENVELOPE` (issue #84).
 BASIS_LIMITS_SOURCE = "limits_source"
 
-#: `BaseVelocity.source` — an input to the outer set the bound is projected
-#: from (issue #163), and since this schema an input to the tag as well.
 BASIS_BASE_VEL_SOURCE = "base_vel_source"
 
-#: `robot_config.base_pose_source` at an endpoint, which is what makes a
-#: `HAS_ENVELOPE` tag `B` and a fixed-`A` type a refusal (issue #166).
 BASIS_BASE_POSE_SOURCE = "base_pose_source"
 
-#: The four inputs a `layer` tag in this schema is computed from, spelled once.
-#: A fifth is a decision about what decides a tag, taken in `reg.envelope` and
-#: here together, and not a string to add to this tuple.
 LAYER_BASIS_INPUTS: tuple[str, ...] = (
     BASIS_EDGE_TYPE,
     BASIS_LIMITS_SOURCE,
@@ -856,9 +221,6 @@ LAYER_BASIS_INPUTS: tuple[str, ...] = (
     BASIS_BASE_POSE_SOURCE,
 )
 
-#: Where each input is read from. A closed vocabulary of four short tokens: what
-#: this table costs is its **row count**, and a sentence somebody wrote into a
-#: column would make it the length of the sentence instead.
 BASIS_PROVENANCE: dict[str, str] = {
     BASIS_EDGE_TYPE: "reg.store.EDGE_SPECS",
     BASIS_LIMITS_SOURCE: "reg.types.Limits.source",
@@ -866,27 +228,10 @@ BASIS_PROVENANCE: dict[str, str] = {
     BASIS_BASE_POSE_SOURCE: "robot_config.base_pose_source",
 }
 
-#: What a `base_pose_source` row says for an endpoint whose configuration states
-#: no pose. **A stated absence, because it is what makes the `A` legitimate** —
-#: an omitted row would leave a reader unable to tell *this endpoint states no
-#: pose* from *nobody looked*, and those are the two things this table exists to
-#: separate.
 BASIS_NO_POSE = "none stated"
 
-#: What a `base_vel_source` row says for a run whose frames record no base
-#: velocity — every fixed-base fixture in this repository. Same rule as above,
-#: and it is a fact about the bound rather than a convenience: with no base
-#: velocity `reg.envelope.base_motion_bounds` returns `(0.0, 0.0)` exactly, so
-#: no perceiver reached the displacement term and the input admits `A`. It is
-#: **not** a substituted `proprioceptive`, which would make a run that recorded
-#: nothing indistinguishable from one that measured its own wheels.
 BASIS_NO_BASE_VELOCITY = "none recorded"
 
-#: The inputs a caller opening a `HAS_ENVELOPE` edge has to supply, in order.
-#: The fourth — the pose — is **not** among them and must not be: `open_edge`
-#: reads it off the endpoint, on the rule the layer column has always been under
-#: (no tag is written by an omission, and nobody has to remember this one).
-#: `reg.envelope.envelope_layer_basis` returns exactly this tuple.
 ENVELOPE_BASIS_INPUTS: tuple[str, ...] = (
     BASIS_LIMITS_SOURCE,
     BASIS_BASE_VEL_SOURCE,
@@ -895,19 +240,7 @@ ENVELOPE_BASIS_INPUTS: tuple[str, ...] = (
 
 @dataclass(frozen=True)
 class LayerInput:
-    """One input a `layer` tag was computed from, and the layer it alone admits.
-
-    Four short fields and no free prose: `name` is one of `LAYER_BASIS_INPUTS`,
-    `value` is what that input said in this build, `provenance` is the
-    `BASIS_PROVENANCE` token for where it was read, and `layer` is what this
-    input on its own would allow the edge to be. A basis is a tuple of these and
-    the tag is `layer_from_basis` over it.
-
-    `value` may not be blank. An empty value is the assertion the basis exists
-    to remove, arriving inside the thing that was supposed to remove it; where a
-    build has nothing to state, `BASIS_NO_POSE` and `BASIS_NO_BASE_VELOCITY` are
-    the stated absences to state instead.
-    """
+    """One input a `layer` tag was computed from, and the layer it alone admits."""
 
     name: str
     value: str
@@ -948,20 +281,7 @@ class LayerInput:
 
 
 def layer_from_basis(inputs: Sequence[LayerInput]) -> Layer:
-    """The layer a basis admits: the **weakest** of its inputs.
-
-    `B` if any input is `B`, `A` only if every one of them is. That is the whole
-    of *the tag follows the basis*: a region computed from a datasheet bound, at
-    a bolted configuration, from a base velocity a camera estimated, inherits the
-    camera — exactly as a fused estimator inherits its weakest input
-    (docs/sufficiency.md §5.9).
-
-    Raises:
-        StoreError: an empty basis. There is no weakest of nothing, and an empty
-            basis resolving to `A` would be the permissive answer arriving by an
-            omission — which is the failure the layer column has been guarded
-            against since issue #84.
-    """
+    """The layer a basis admits: the **weakest** of its inputs."""
     items = tuple(inputs)
     if not items:
         raise StoreError(
@@ -979,45 +299,13 @@ def layer_from_basis(inputs: Sequence[LayerInput]) -> Layer:
 
 @dataclass(frozen=True)
 class OccurrenceSpec:
-    """What one occurrence type is: its layer, its subject, and its metric.
-
-    The occurrence vocabulary's single definition, the same way `EDGE_SPECS` is
-    the edge vocabulary's. `insert_occurrence` reads the layer off it rather than
-    taking it from the caller, so a Layer B event naming an entity cannot be
-    written as Layer A by a call site in a hurry.
-    """
+    """What one occurrence type is: its layer, its subject, and its metric."""
 
     layer: Layer
-    #: `entity` — the occurrence is about the robot's relationship to one entity
-    #: and names it. `run` — it is about the record itself and names none.
-    #: Presence of `entity_id` is enforced against this both here and by a
-    #: `CHECK`: an `envelope_entered` with no entity says something entered
-    #: something, which is not evidence about anything.
     subject: Literal["entity", "run"]
-    #: What this occurrence type's `value` column holds, or `None` if it holds
-    #: nothing. Presence is enforced both ways, like an edge's metric.
     metric: str | None
 
 
-#: The occurrence vocabulary (issue #35, docs/prior-art.md §9). **Fixed and
-#: small, like `ENVELOPE_SOURCES` and `EDGE_SPECS`**: an out-of-vocabulary
-#: occurrence is a detectable fault rather than a new category nobody agreed to.
-#:
-#: The layers split exactly where the project's does: the run's own ends are
-#: Layer A (they are facts about the record), and everything naming an entity is
-#: Layer B without exception, because where an entity is comes from perception in
-#: any real system.
-#:
-#: The five enforcement types arrived with issue #45 and are the **first Layer A
-#: occurrences that are about something happening**, which is what lets the
-#: coarse layer answer an attestation question at all. Issue #35 left them out
-#: because no fixture produced a verdict; `reg.enforce` produces them now.
-#: `action_clamped` is emitted by the `declared_violation` fixture today; the
-#: other four are emitted by verdict streams the enforcer produces but that no
-#: *scenario* yet drives, which is issue #46's subject — so they are covered by
-#: `tests/test_graph.py` against real signed verdicts rather than by a fixture,
-#: and the distinction is written here rather than left to be inferred from a
-#: zero count.
 OCCURRENCE_SPECS: dict[str, OccurrenceSpec] = {
     "run_began": OccurrenceSpec("A", "run", None),
     "run_ended": OccurrenceSpec("A", "run", None),
@@ -1033,20 +321,6 @@ OCCURRENCE_SPECS: dict[str, OccurrenceSpec] = {
     "escalation_failed": OccurrenceSpec("A", "run", None),
 }
 
-#: Node kind -> (table, surrogate key column). Used to check that an edge's
-#: endpoints exist before the edge is written, and to attribute rows to a kind.
-#:
-#: The second element is the INTEGER surrogate (issue #55), not the readable id:
-#: the readable id lives in `node` for every kind at once, and a payload table
-#: names it nowhere. Anything wanting to go from an id to a row goes through
-#: `node_key`, which is one indexed lookup and the only place that translation
-#: happens.
-#:
-#: `Occurrence` is in here so it is counted, attributed and checked like every
-#: other node kind, and **not** because any edge points at one: no `EdgeSpec`
-#: names it. The occurrence layer is additive (issue #35) — it sits beside the
-#: edges rather than joining them, and giving it an edge type would be inventing
-#: a relationship the fixtures do not produce.
 NODE_TABLES: dict[str, tuple[str, str]] = {
     "Envelope": ("envelope", "envelope_key"),
     "Entity": ("entity", "entity_key"),
@@ -1057,8 +331,6 @@ NODE_TABLES: dict[str, tuple[str, str]] = {
     "Acknowledgment": ("acknowledgment", "acknowledgment_key"),
 }
 
-#: The tables `RECORD_SCHEMA` creates, derived from `NODE_TABLES` rather than
-#: written out again — a second list of them is how one of the two gets missed.
 RECORD_TABLE_NAMES: frozenset[str] = frozenset(
     NODE_TABLES[kind][0] for kind in RECORD_KINDS
 )
@@ -1076,12 +348,6 @@ _SQL_OCCURRENCE_VALUED_TYPES = ", ".join(
     f"'{name}'" for name, spec in OCCURRENCE_SPECS.items() if spec.metric is not None
 )
 
-#: The shape of DSSAD's date element and of an absolute timestamp, checked at
-#: the store boundary (issue #83). Shape only — this module cannot know which
-#: afternoon a run happened on, and a check that verified the *value* would be a
-#: second source for it. What it can refuse is a column that would end up
-#: holding two formats, which is a column nobody can sort or hand over. The
-#: writers are `reg.identity.RunIdentity.date` and `format_instant`.
 _DATE_RE = re.compile(r"\d{4}/\d{2}/\d{2}")
 _INSTANT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z")
 
@@ -1465,21 +731,6 @@ CREATE INDEX edge_by_interval  ON edge (t_start, t_end);
 CREATE INDEX occurrence_by_type ON occurrence (type, entity_key);
 """
 
-#: The two record tables, created **only** when the build was handed a record
-#: stream (issue #54). A build without `--keyring` used to create them empty,
-#: along with their two automatic indexes, and pay for four objects holding zero
-#: rows.
-#:
-#: THEIR ABSENCE IS NOT THE FACT AN ASSESSOR READS. "This build was given no
-#: record stream" and "a run that produced no records" are different facts
-#: (issue #48), and `meta[attestation_records]` is what separates them — it is
-#: written on every build, it says `absent` or `present`, and it is what
-#: `reg.chain.verify_chain` and `reg.query`'s attestation queries consult before
-#: they read a row. The tables being gone changes no answer: every reader that
-#: could have seen an empty table refuses on the meta key first, and it refuses
-#: with the same sentence it refused with before. `reg.store.has_record_tables`
-#: exists so that a reader which does reach them says *that* rather than raising
-#: `no such table: declaration` from somewhere in SQLite.
 RECORD_SCHEMA = """
 -- THE ATTESTATION RECORDS (issue #45). Milestone 3's `Declaration` and
 -- `Verdict`, stored field for field as `reg.declare` and `reg.enforce` signed
@@ -1619,24 +870,11 @@ CREATE TABLE anchor_receipts (
 
 
 class StoreError(Exception):
-    """A write the schema or the edge vocabulary refuses.
-
-    Distinct from `sqlite3.IntegrityError` only in that it names what the caller
-    got wrong. Both are failures; neither is recoverable by retrying with a
-    substituted value.
-    """
+    """A write the schema or the edge vocabulary refuses."""
 
 
 def possible_layers(edge_type: str) -> frozenset[Layer]:
-    """Every layer an edge of this type may carry. Refuses an unknown type.
-
-    One layer for every type whose layer is a property of the type, and both for
-    `HAS_ENVELOPE`, whose layer follows the provenance of the `Limits` the
-    envelope was computed from (`LAYER_FROM_LIMIT_SOURCE`, issue #84). This is
-    the vocabulary-level question — *could an edge of this type ever be Layer
-    B?* — and it is the one a check over a whole artifact wants; `layer_of` is
-    the stricter question and refuses to answer it where the type cannot.
-    """
+    """Every layer an edge of this type may carry. Refuses an unknown type."""
     spec = EDGE_SPECS.get(edge_type)
     if spec is None:
         raise StoreError(
@@ -1649,20 +887,7 @@ def possible_layers(edge_type: str) -> frozenset[Layer]:
 
 
 def layer_of(edge_type: str) -> Layer:
-    """The layer an edge type belongs to. Refuses a type not in the vocabulary.
-
-    There is no "unknown layer" and no default. An edge whose layer nobody can
-    state is exactly the unusable edge docs/lossiness.md Retained #9 rules out,
-    so a new edge type is a decision recorded in `EDGE_SPECS`, not something a
-    call site can improvise.
-
-    It also refuses a type whose layer *is not a property of the type* — which is
-    `HAS_ENVELOPE` and, at present, only `HAS_ENVELOPE`. Answering "A" for it
-    would be the exact mislabelling of issue #84: an envelope computed from an
-    ISO/TS 15066 speed cap is Layer B, and a function that reads the type alone
-    cannot know that. Read the stored `edge.layer` column, which was written from
-    the provenance that build actually had, or ask `possible_layers`.
-    """
+    """The layer an edge type belongs to. Refuses a type not in the vocabulary."""
     spec = EDGE_SPECS.get(edge_type)
     if spec is None:
         possible_layers(edge_type)  # raises with the full vocabulary
@@ -1680,14 +905,7 @@ def layer_of(edge_type: str) -> Layer:
 
 
 def occurrence_layer(occurrence_type: str) -> Layer:
-    """The layer an occurrence type belongs to. Refuses one not in the vocabulary.
-
-    The same rule as `layer_of`, for the same reason, plus one specific to this
-    layer: the occurrence vocabulary is the artifact's claim about *what kinds of
-    event it would have recorded had they happened*. A type invented at a call
-    site makes the absence of that event unreadable — nobody can tell "it did not
-    happen" from "this build had no name for it".
-    """
+    """The layer an occurrence type belongs to. Refuses one not in the vocabulary."""
     spec = OCCURRENCE_SPECS.get(occurrence_type)
     if spec is None:
         raise StoreError(
@@ -1701,45 +919,16 @@ def occurrence_layer(occurrence_type: str) -> Layer:
     return spec.layer
 
 
-# --------------------------------------------------------------------------
-# Opening and creating
-# --------------------------------------------------------------------------
-
-
 def create(
     path: str | os.PathLike[str], *, record_tables: bool
 ) -> sqlite3.Connection:
-    """Create a fresh artifact at `path` and return an open connection.
-
-    An existing file is **replaced**, matching `reg.sim`: re-running a build over
-    its own output is the normal case, and merging new rows into a stale schema
-    would produce an artifact describing two runs at once. Parent directories are
-    created — the caller named the path, this only makes it writable.
-
-    Args:
-        record_tables: whether to create `declaration` and `verdict`
-            (`RECORD_SCHEMA`). **Required, with no default in either direction.**
-            A caller that did not say would either pay for two empty tables it
-            will never write to or, worse, get a `no such table` from the middle
-            of a build that did have records to store. It is one boolean and the
-            caller always knows it: it is `records is not None` in
-            `reg.graph.build`, and it is exactly `meta[attestation_records]`.
-
-    Raises:
-        StoreError: the page size did not take. SQLite fixes it at file creation
-            and *ignores* a `PRAGMA` that arrives late rather than failing, so
-            the value is read back — an artifact silently written at the default
-            would still be correct, but the measurement in `PAGE_SIZE` would be
-            about a file nobody produced.
-    """
+    """Create a fresh artifact at `path` and return an open connection."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.unlink(missing_ok=True)
 
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
-    # Before the first table: the page size is a property of the file header and
-    # is fixed by the first page written.
     conn.execute(f"PRAGMA page_size = {int(PAGE_SIZE)}")
     conn.executescript(SCHEMA)
     if record_tables:
@@ -1762,23 +951,7 @@ def create(
 
 
 def has_record_tables(conn: sqlite3.Connection) -> bool:
-    """Whether this artifact holds the two record tables at all (issue #54).
-
-    **Not the same question as "did this run produce records".** A build handed
-    no record stream does not create the tables, and one handed an empty stream
-    creates them and stores nothing in them; `meta[attestation_records]` is what
-    separates those two facts, and it is what every reader consults first. This
-    is the narrower, purely structural question, and it exists so that a reader
-    which does reach a record table can say what is missing rather than let
-    `no such table: declaration` out of SQLite.
-
-    Raises:
-        StoreError: one table is present and the other is not. That is neither
-            state, so it is a could-not-evaluate: every verdict in a file with no
-            `declaration` table names a declaration nobody can look up, and a
-            walk over half a record layer would report a shorter chain with no
-            break in it.
-    """
+    """Whether this artifact holds the attestation record tables."""
     rows = conn.execute(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name IN "
         f"({', '.join(repr(name) for name in sorted(RECORD_TABLE_NAMES))})"
@@ -1812,21 +985,7 @@ def _require_record_tables(conn: sqlite3.Connection, doing: str) -> None:
 
 
 def node_counts(conn: sqlite3.Connection) -> dict[str, int]:
-    """Rows per node kind, every kind in `NODE_TABLES` present.
-
-    A kind whose table this artifact does not create counts **0**, and that is
-    the honest number: it is the count of rows written, and no row was written.
-    The fact this does *not* carry — whether the build was handed a record
-    stream at all — is not carried by a row count in either version of the
-    schema, because an empty table counts zero too. It lives in
-    `meta[attestation_records]`, and `reg.chain.verify_chain` and `reg.query`'s
-    attestation queries read it there before they read a row.
-
-    Every key is present even at zero, for the same reason `BuildResult.edges`
-    keeps all four edge types: a missing key is indistinguishable from a
-    genuine zero, and a summary should not have to be read alongside the
-    argument list of the build that produced it.
-    """
+    """Rows per node kind, every kind in `NODE_TABLES` present."""
     has_records = has_record_tables(conn)
     counts: dict[str, int] = {}
     for kind, (table, _) in NODE_TABLES.items():
@@ -1842,12 +1001,7 @@ def node_counts(conn: sqlite3.Connection) -> dict[str, int]:
 
 
 def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
-    """Open an existing artifact read-write. Refuses a file that is not one.
-
-    "Not one" means: no `meta` table, or a `schema_version` this build does not
-    understand. Both are could-not-evaluate — reading a v2 artifact with v1's
-    column meanings returns numbers, and they are the wrong numbers.
-    """
+    """Open an existing artifact read-write. Refuses a file that is not one."""
     path = Path(path)
     if not path.exists():
         raise StoreError(f"{path}: no such file. Nothing was created.")
@@ -1879,17 +1033,7 @@ def connect(path: str | os.PathLike[str]) -> sqlite3.Connection:
 
 
 def _schema_change_summary(version: str) -> str:
-    """What changed between the file's version and this build's, named.
-
-    The refusal above says a reader cannot read the file. This says **what about
-    it** they would have got wrong, which is the half that tells them whether
-    anything they have can read it and what to go and look at.
-
-    Three-valued, like everything else that gates: a version this build cannot
-    place — not an integer, or one from a future build whose changes are not in
-    `SCHEMA_CHANGES` — is a could-not-evaluate and says so, rather than
-    describing a span it cannot see the ends of.
-    """
+    """What changed between the file's version and this build's, named."""
     try:
         found = int(version)
     except (TypeError, ValueError):
@@ -1910,18 +1054,8 @@ def _schema_change_summary(version: str) -> str:
     return f"What changed {direction} v{found} — {changes}."
 
 
-# --------------------------------------------------------------------------
-# Geometry codec
-# --------------------------------------------------------------------------
-
-
 def to_wkb(geometry: BaseGeometry) -> bytes:
-    """A geometry as a WKB blob. Refuses empty and invalid input.
-
-    An empty geometry stored as an entity boundary reads downstream as "nothing
-    was there", and an invalid one has an area that is not the area of any
-    region. Neither is a small mistake with a loud symptom; both are silent.
-    """
+    """A geometry as a WKB blob. Refuses empty and invalid input."""
     if not isinstance(geometry, BaseGeometry):
         raise StoreError(
             f"to_wkb takes a shapely geometry, got {type(geometry).__name__}."
@@ -1950,25 +1084,8 @@ def from_wkb(blob: bytes) -> BaseGeometry:
     return shapely.from_wkb(bytes(blob))
 
 
-# --------------------------------------------------------------------------
-# Envelope hash codec (issue #55)
-#
-# The digest on the wire is `reg.envelope.envelope_hash`'s lowercase hex and does
-# not change; the column holds its 32 raw bytes. Both directions are checked,
-# because the failure a silent codec produces is not a crash — it is an envelope
-# whose hash matches nothing, which reads as a material change on every frame and
-# quietly turns the retention rule off.
-# --------------------------------------------------------------------------
-
-
 def to_hash(digest: str) -> bytes:
-    """A hex envelope digest as the raw bytes the column stores.
-
-    Refuses anything that is not exactly `HASH_BYTES` bytes of **lowercase** hex.
-    Lowercase because `from_hash` renders lowercase, and a codec whose round trip
-    changes the string would make two spellings of one digest compare unequal —
-    which is the same wrong answer as a truncated hash, arrived at differently.
-    """
+    """A hex envelope digest as the raw bytes the column stores."""
     if not isinstance(digest, str):
         raise StoreError(
             f"an envelope hash must be the hex digest str "
@@ -2017,19 +1134,8 @@ def from_hash(blob: bytes) -> str:
     return raw.hex()
 
 
-# --------------------------------------------------------------------------
-# meta
-# --------------------------------------------------------------------------
-
-
 def put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
-    """Record one provenance fact. Values are text; interpreting them is the
-    reader's decision, exactly as in `reg.sim.parse_provenance`.
-
-    Re-writing a key with a *different* value is refused. Provenance describes
-    one run; a key that changed during the build means two runs are being
-    conflated, and the last writer would win silently.
-    """
+    """Record one provenance fact. Values are text; interpreting them is the"""
     if not isinstance(key, str) or not key:
         raise StoreError(f"meta key must be a non-empty str, got {key!r}.")
     if not isinstance(value, str):
@@ -2049,11 +1155,7 @@ def put_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:
-    """One provenance fact, or `None` if the artifact does not state it.
-
-    `None` means the artifact is silent, which is a could-not-evaluate for every
-    question about that fact. It never means "the usual value was used".
-    """
+    """One provenance fact, or `None` if the artifact does not state it."""
     row = conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
     return None if row is None else str(row["value"])
 
@@ -2065,13 +1167,7 @@ def all_meta(conn: sqlite3.Connection) -> dict[str, str]:
 
 
 def _geos_version_text() -> str:
-    """`shapely.geos_version` as `major.minor.patch`.
-
-    The tuple rather than `shapely.geos_capi_version_string`: the CAPI string
-    names the ABI, and two GEOS releases whose arithmetic differs can share one.
-    A tuple that is not three integers is a refusal — a GEOS this build cannot
-    name is exactly the thing the key exists to record.
-    """
+    """`shapely.geos_version` as `major.minor.patch`."""
     version = shapely.geos_version
     if not isinstance(version, tuple) or len(version) != 3:
         raise StoreError(
@@ -2088,37 +1184,7 @@ def _geos_version_text() -> str:
 
 
 def build_environment() -> dict[str, str]:
-    """The environment this interpreter would compute geometry in (issue #200).
-
-    A **buildinfo** in the Reproducible Builds sense — see `ENVIRONMENT_KEYS`
-    above for what is in it, why each key is there, why the placement in `meta`
-    is a stated deviation from that practice, and which omission is load-bearing.
-
-    Every value is read from the **running interpreter**. Nothing here is a
-    parameter and nothing may become one: an environment passed in is an
-    environment a caller can state wrongly, and the whole use of the record is
-    to be compared against the environment of whoever recomputes. It is also why
-    there is no default anywhere below.
-
-    This function does not decide anything. It records. Deciding is
-    `reg.graph.envelope_at`'s, which since issue #201 refuses to recompute a
-    discarded polygon where the running environment differs from the one written
-    here on `reg.graph.RECOMPUTE_ENVIRONMENT_KEYS` — five of the six below, the
-    sixth being `reg.graph.RECORDED_ONLY_ENVIRONMENT_KEYS`, and those two are
-    where the difference between recording a key and acting on one is argued.
-
-    Returns:
-        `ENVIRONMENT_KEYS` to their values, in that order, every key present.
-
-    Raises:
-        StoreError: a probe raised, or reported something that is not a non-empty
-            string. That is a could-not-evaluate and it is loud: an artifact
-            recording five of six keys, or one recording an empty string for the
-            machine, would read as an environment somebody stated. The failure
-            names the key and the expression that could not answer, because
-            "the environment could not be read" does not tell whoever sees it
-            what to go and look at.
-    """
+    """The environment this interpreter would compute geometry in (issue #200)."""
     probes: tuple[tuple[str, str, Callable[[], object]], ...] = (
         (META_ENV_PYTHON, "platform.python_version()", platform.python_version),
         (META_ENV_NUMPY, "numpy.__version__", lambda: numpy.__version__),
@@ -2152,24 +1218,8 @@ def build_environment() -> dict[str, str]:
     return recorded
 
 
-# --------------------------------------------------------------------------
-# Nodes
-#
-# Every insert is "insert, or verify what is already there is identical". The
-# graph builder derives node ids from a hash of the node's contents, so a
-# collision between two different nodes would merge two histories into an answer
-# about neither -- the same failure `reg.world` refuses duplicate entity ids for.
-# --------------------------------------------------------------------------
-
-
 def node_key(conn: sqlite3.Connection, node_id: str) -> int | None:
-    """The INTEGER surrogate for a readable node id, or `None` if unknown.
-
-    The one place an identifier becomes a key. `None` is "this artifact has never
-    held a node with that id" — it is not zero, and callers must not treat it as
-    one: `0` is a perfectly good `node_key` in SQLite and an id that silently
-    resolved to it would attach an edge to whichever node happened to be first.
-    """
+    """The INTEGER surrogate for a readable node id, or `None` if unknown."""
     row = conn.execute(
         "SELECT node_key FROM node WHERE node_id = ?", (str(node_id),)
     ).fetchone()
@@ -2177,12 +1227,7 @@ def node_key(conn: sqlite3.Connection, node_id: str) -> int | None:
 
 
 def node_id_of(conn: sqlite3.Connection, key: int) -> str | None:
-    """The readable id for a surrogate key, or `None` if the artifact has none.
-
-    The inverse of `node_key`, and the reason `node` outlives the rows it names:
-    a record deleted from `declaration` still has an identity here, so the
-    `FOLLOWS` edge left pointing at it can say what is missing.
-    """
+    """The readable id for a surrogate key, or `None` if the artifact has none."""
     row = conn.execute(
         "SELECT node_id FROM node WHERE node_key = ?", (int(key),)
     ).fetchone()
@@ -2190,11 +1235,7 @@ def node_id_of(conn: sqlite3.Connection, key: int) -> str | None:
 
 
 def _intern(conn: sqlite3.Connection, node_id: str) -> int:
-    """The surrogate for `node_id`, allocating one on first sight.
-
-    Allocation is `rowid` order, so it is a function of the insertion order and
-    of nothing else — the determinism the module header promises survives it.
-    """
+    """The surrogate for `node_id`, allocating one on first sight."""
     existing = node_key(conn, node_id)
     if existing is not None:
         return existing
@@ -2206,13 +1247,7 @@ def _intern(conn: sqlite3.Connection, node_id: str) -> int:
 
 
 def _kind_holding(conn: sqlite3.Connection, key: int) -> str | None:
-    """Which node kind's table holds the payload row for `key`, if any.
-
-    Walked only when an id is already interned and the kind being written has no
-    row for it — which is either a cross-kind id collision or a node whose
-    payload was removed. Both are rare and both need naming, so the six probes
-    buy an error message rather than being paid on the common path.
-    """
+    """Which node kind's table holds the payload row for `key`, if any."""
     for kind, (table, key_column) in NODE_TABLES.items():
         if kind in RECORD_KINDS and not has_record_tables(conn):
             continue
@@ -2231,12 +1266,7 @@ def _insert_node(
     node_id: str,
     row: dict[str, object],
 ) -> str:
-    """Intern `node_id`, write `row` under its surrogate, and return the id.
-
-    Still "insert, or verify what is already there is identical", and still keyed
-    on the readable id — the surrogate is how the row is *found*, not what makes
-    two writes the same node.
-    """
+    """Intern `node_id`, write `row` under its surrogate, and return the id."""
     table, key_column = NODE_TABLES[kind]
     node_id = str(node_id)
     key = _intern(conn, node_id)
@@ -2280,19 +1310,7 @@ def _insert_node(
 
 
 def drop_nodes(conn: sqlite3.Connection, kind: str) -> None:
-    """Delete every node of `kind`, identity included (issue #55).
-
-    For `reg.bench`, which builds coarser *views* of an artifact by emptying the
-    tables a level does not hold. The identity row has to go with the payload
-    row: a view that kept `node` rows for envelopes it no longer holds would
-    measure as larger than the view actually is, and the whole point of the
-    resolution curve is that each point costs what that level costs.
-
-    This is the one place identity is deliberately removed, and it is not the
-    same operation `reg.chain.tamper --delete` performs: that one removes a
-    record and *leaves* its identity, because a dangling link naming nothing is
-    a tamper nobody can read.
-    """
+    """Delete every node of `kind`, identity included (issue #55)."""
     if kind not in NODE_TABLES:
         raise StoreError(
             f"{kind!r} is not a node kind. Known kinds: {sorted(NODE_TABLES)}."
@@ -2318,73 +1336,7 @@ def insert_envelope(
     outer_radius: float | None,
     outer_geometry: BaseGeometry | None,
 ) -> str:
-    """An envelope the artifact retains. Idempotent on `envelope_id`.
-
-    `area` is expected already quantized (`reg.tolerances.quantize_area`) and the
-    geometry already simplified — this module stores what it is given and does
-    not quantize on the caller's behalf, because a store that silently rounds
-    makes the tolerance in force a property of the writer rather than of the
-    contract.
-
-    `geometry` and `config_id` are both required arguments and either may be
-    `None`, but not both. Neither has a default: "store the polygon" and
-    "recompute it from this configuration" are different retention decisions with
-    different costs, and a caller that did not state which one it made would have
-    the schema make it silently. Passing both is normal — the geometry is what a
-    reader gets, the config is what makes the *next* build able to check it.
-
-    `horizon` is `None` for exactly one source: `clamped`. The `Verdict` record
-    states no horizon for the bound it applied, so there is none to store, and
-    the schema's `CHECK` ties the two together in both directions — a clamped
-    bound carrying a horizon would be reporting a validity window nobody wrote
-    down, and a computed or declared envelope missing one would be silently
-    dropping the interval its region is a claim about.
-
-    `outer_area` and `outer_radius` are the other side of the bracket (issue
-    #82): the area and radius of the horizon-limited **outer** reachable set for
-    the same frame, against an `area` column that holds an under-approximation.
-    Both are required arguments and both are `None` for exactly one thing — an
-    envelope that is not a `computed` one. A declared region is the policy's
-    claim and a clamped bound is what a verdict applied; neither is a reachable
-    set, so neither has an outer approximation, and a number invented for them
-    here would be indistinguishable downstream from one something computed.
-
-    An `outer_radius` requires a `config_id` beside it (issue #166): the radius is
-    measured from the base, and the configuration is the only thing in the file
-    that names which frame the base was in — its own `base_pose`, or
-    `meta[base_frame]` for a configuration that states none. A radius about an
-    unstated centre is not a measurement of anything.
-
-    `outer_geometry` is that outer set's **boundary**, and it is required with no
-    default for the reason every other retention argument here is: *store the
-    region* and *keep the two scalars* are different decisions with different
-    costs and different answers downstream. It is retained on exactly the rows
-    that keep `geometry` and an outer set, which is `reg.graph.GEOMETRY_RETENTION`'s
-    own rule (issue #257, option C of #228), and both directions are refused
-    here rather than written:
-
-    * a row this rule covers — a `computed` envelope whose inner polygon is
-      being stored — and no boundary beside it. The `meta` rule says the file
-      answers *could the robot have reached (x, y)* pointwise at that frame, and
-      the row would answer radially while looking like every other one.
-    * a boundary on a row the rule excludes. That is retention on a rule nothing
-      in the artifact states, and a reader would have to infer the rule from the
-      pattern of NULLs — which is what recording the rule in `meta` exists to
-      make unnecessary.
-
-    The second refusal is the one that has to be able to fire without the first
-    firing everywhere: most rows keep no inner polygon, so a check that demanded
-    a boundary on every `computed` envelope would refuse every artifact this
-    repository builds. It is the same geometry the caller placed — the
-    room-frame region for a posed configuration, on `reg.graph._place`'s terms.
-
-    Re-inserting an id whose row already exists fills in a geometry or a
-    `config_id` the first insert left `NULL`, and refuses a *different* value for
-    any scalar column. A second `config_id` for a row that already has one is
-    kept out rather than refused: the id is derived from the envelope hash, so
-    two configurations reaching it produce the same polygon to
-    `reg.envelope.HASH_COORD_PRECISION`, and recomputation from either yields it.
-    """
+    """An envelope the artifact retains. Idempotent on `envelope_id`."""
     if source not in ENVELOPE_SOURCES:
         raise StoreError(
             f"envelope source {source!r} is not in the vocabulary "
@@ -2467,9 +1419,6 @@ def insert_envelope(
 
     envelope_id = str(envelope_id)
     digest = to_hash(envelope_hash)
-    # Keyed by the *hex*, because `envelope_row` renders the column back to hex
-    # and this dict is compared against a row from it. The raw bytes go in at
-    # the insert below and nowhere else.
     scalars = {
         "envelope_hash": digest.hex(),
         "area": float(area),
@@ -2478,12 +1427,6 @@ def insert_envelope(
         "outer_area": None if outer_area is None else float(outer_area),
         "outer_radius": None if outer_radius is None else float(outer_radius),
     }
-    # The configuration has to be in the artifact, because what is stored is its
-    # surrogate. That is stricter than the old text column, and in the same
-    # direction as `insert_verdict`: an envelope naming a `robot_config` nobody
-    # holds is a row `reg.graph.envelope_at` can only answer "not in this
-    # artifact" for, and a refusal at the write says so where somebody can fix
-    # it.
     config_key = (
         None
         if config_id is None
@@ -2537,28 +1480,7 @@ def attach_envelope_geometry(
     geometry: BaseGeometry,
     outer_geometry: BaseGeometry | None,
 ) -> None:
-    """Store the polygons on an envelope row that was written without them.
-
-    The retention rule (`reg.graph.GEOMETRY_RETENTION`) marks a frame as evidence
-    for a reason that is only known one frame later — an interval ends at the
-    last instant it held — so the row is written when the envelope changes and
-    the geometry is attached when the run turns out to need it. Doing it the
-    other way round would mean holding the whole stream in memory to decide.
-
-    **Both boundaries or neither, in one statement** (issue #257). The outer
-    boundary is retained where the inner polygon is, so a frame that turns out to
-    be evidence gains both at the same instant; attaching the inner one alone
-    would leave the row in the state this module refuses to write, and the
-    schema's own CHECK would refuse the write in a message about a constraint
-    rather than about a rule. `outer_geometry` is `None` for a row that has no
-    outer set at all — a declared region or a clamped bound — and required with
-    no default so that the two cases are stated by the caller.
-
-    Refuses an unknown id, and refuses to *replace* a geometry that is already
-    stored. Two different polygons under one content-derived id is a collision;
-    overwriting would leave the artifact holding whichever one was written last,
-    with nothing to say the other existed.
-    """
+    """Store the polygons on an envelope row that was written without them."""
     envelope_id = str(envelope_id)
     row = envelope_row(conn, envelope_id)
     if row is None:
@@ -2600,11 +1522,6 @@ def attach_envelope_geometry(
     )
 
 
-#: `envelope`, with the two identifiers a reader speaks put back (issue #55):
-#: `envelope_id` and `config_id` off `node`, and `envelope_hash` rendered back to
-#: the lowercase hex `insert_envelope` was handed. The columns a caller sees are
-#: the columns it saw before the surrogate keys arrived, plus the keys
-#: themselves — the storage narrowed and the reader's view did not.
 _ENVELOPE_SELECT = """
 SELECT e.envelope_key              AS envelope_key,
        n.node_id                   AS envelope_id,
@@ -2630,27 +1547,14 @@ LEFT JOIN robot_config rc ON rc.config_key = e.config_key
 def envelope_row(
     conn: sqlite3.Connection, envelope_id: str
 ) -> sqlite3.Row | None:
-    """One envelope row, or `None` if the artifact has no such envelope.
-
-    `None` is a could-not-evaluate — the artifact holds no envelope under that
-    id — and is never an empty region. Readers get the row rather than the
-    geometry because `geometry_wkb` being `NULL` is a fact about *how the
-    artifact was written*, and the decision of what to do about it belongs to
-    `reg.graph.envelope_at`, which can recompute.
-    """
+    """One envelope row, or `None` if the artifact has no such envelope."""
     return conn.execute(
         f"{_ENVELOPE_SELECT} WHERE n.node_id = ?", (str(envelope_id),)
     ).fetchone()
 
 
 def _frame_floats(text: str, what: str) -> tuple[float, float, float]:
-    """`x,y,theta` out of the text an artifact states a frame as.
-
-    Both refusals are could-not-evaluates and neither has a fallback: a frame
-    this parser cannot read places nothing, and a prefix of one places the wrong
-    thing. Two numbers are not a frame with `theta=0` — they are a frame whose
-    third number nobody wrote down.
-    """
+    """`x,y,theta` out of the text an artifact states a frame as."""
     try:
         values = [float(part) for part in str(text).split(",")]
     except ValueError as exc:
@@ -2667,48 +1571,7 @@ def _frame_floats(text: str, what: str) -> tuple[float, float, float]:
 
 
 def envelope_base_frame(conn: sqlite3.Connection, envelope_id: str) -> BaseFrame:
-    """The frame this envelope's `outer_radius` is measured about (issue #166).
-
-    **The one implementation of the centre, and it is here because two modules
-    need it** (issue #265). `reg.graph.envelope_frame` is the reader an assessor
-    calls and it delegates to this; `reg.query.reached_point` needs the same
-    centre to check a retained boundary's radius against the row carrying it,
-    and `reg.query` may not import `reg.graph` — Claim 2's *from the graph
-    alone*. A second copy would be two readers of one fact, and this is the fact
-    that decides where every radius in the file is measured from.
-
-    `outer_radius` is a distance from the base to the furthest point the robot
-    can reach inside the horizon — a radius **about a centre**, and until the
-    schema could say where the base was, that centre was the origin by the fact
-    that there was no other possibility rather than by anything the artifact
-    said. This is the reader that makes it a measurement: the radius and the
-    point it is measured from, together, or a refusal.
-
-    Two ways an artifact states the frame, and they are exclusive:
-
-    * the configuration the envelope names states a `base_pose` — a room-frame
-      pose, **Layer B**, and everything measured about it inherits whatever
-      supplied it (docs/sufficiency.md §5.6);
-    * the artifact states `meta[base_frame]` — where the base was bolted for the
-      whole run, a mounting fact and Layer A, which is what every fixture in
-      this repository has.
-
-    Returns:
-        The centre as a `BaseFrame`. It is a *frame* and deliberately not a
-        `BasePose` even when it came from one: `reg.kinematics` is Layer A and
-        may not import a room-frame pose, and a caller that needs the provenance
-        reads it off `config_base_pose`, where it is still attached to the thing
-        it is a provenance of.
-
-    Raises:
-        StoreError: the artifact holds no such envelope; the row retains no
-            `outer_radius`, so there is no radius for a frame to belong to; or it
-            states neither a pose nor a base frame, which is a
-            could-not-evaluate. **The absence never resolves to the origin.** A
-            radius silently attributed to `(0, 0)` for a robot that was elsewhere
-            is the failure this whole reader exists to make impossible, and it is
-            worse than no answer because it is one.
-    """
+    """The frame this envelope's `outer_radius` is measured about (issue #166)."""
     row = envelope_row(conn, str(envelope_id))
     if row is None:
         raise StoreError(
@@ -2759,20 +1622,7 @@ def insert_entity(
     *,
     geometry: BaseGeometry | None,
 ) -> str:
-    """An entity in the entity set. `geometry=None` means it moves.
-
-    WHY A MOVING ENTITY STORES NO GEOMETRY. docs/lossiness.md enumerates what is
-    Retained, and an entity's absolute position per frame is not on the list: the
-    supported question set asks for separations, overlaps, intersection intervals
-    and set membership, all of which are edge attributes here. Storing one frame's
-    disc as though it were the entity's boundary would answer "where was the
-    human at t?" with a number that is right once and wrong everywhere else,
-    which is worse than the refusal `NULL` produces. Discarded #8 covers it.
-
-    "Absence of an entity from the graph is not evidence of its absence from the
-    room" (Unanswerable #2) — an entity has to be *declared* into the entity set
-    to leave any trace at all, which is what this call does.
-    """
+    """An entity in the entity set. `geometry=None` means it moves."""
     return _insert_node(
         conn,
         "Entity",
@@ -2799,51 +1649,7 @@ def insert_occurrence(
     value: float | None,
     recorder_version: str,
 ) -> str:
-    """One DSSAD-shaped occurrence. Every element required, none defaulted.
-
-    `entity_id` and `value` are required *arguments* and either may be `None`
-    where the type says so — `insert_envelope`'s discipline, for the same reason:
-    "this event names no entity" and "I forgot to say which entity" must not be
-    the same call.
-
-    `layer` is never taken from the caller; it comes from `OCCURRENCE_SPECS`.
-
-    Args:
-        seq: emission order, unique within the artifact. It is what keeps two
-            events inside one timestamp quantum two rows.
-        reason: DSSAD's reason element, as prose. Non-empty: an occurrence whose
-            reason is blank records that something happened and nothing about
-            what, which is the row an assessor cannot use.
-        t: the timestamp, **already rounded to the artifact's occurrence
-            resolution by the caller**. This module stores what it is given and
-            does not quantize on anyone's behalf, exactly as it does not round
-            `area` — a store that silently coarsens makes the resolution in force
-            a property of the writer rather than of the record.
-        date: DSSAD's date element, `yyyy/mm/dd`. **Required, no default.** It
-            is derived by the caller from the run's declared start
-            (`reg.identity.RunIdentity.date`), never read off a clock here: an
-            ambient date would be indistinguishable downstream from a declared
-            one and would make the artifact non-reproducible.
-        t_utc: the same instant absolutely, as `reg.identity.format_instant`
-            writes it. **Required, no default**, and stored beside `t` rather
-            than instead of it — the run-relative float is what every edge and
-            every query in the artifact is expressed in, and dropping it would
-            re-base the whole file on a datum only this column carries.
-        recorder_version: the **recorder's** build — `reg`'s version plus the
-            envelope-parameter digest (`reg.graph.recorder_version`). It is
-            **not** DSSAD's `R157SWIN`, which names the system under
-            investigation; that element is unimplemented here and the schema
-            comment above says why. Non-empty for the same reason `reason` is:
-            an occurrence nobody can attribute to a build of the recorder cannot
-            be checked against the parameters in `meta`.
-
-    Raises:
-        StoreError: an unknown type, a blank reason, `date`, `t_utc` or
-            `recorder_version`, an entity named by a type that has no subject
-            (or missing from one that does), a value on a type that carries none
-            (or missing from one that does), or an `entity_id` no `entity` row
-            matches.
-    """
+    """One DSSAD-shaped occurrence. Every element required, none defaulted."""
     spec = OCCURRENCE_SPECS.get(occurrence_type)
     if spec is None:
         occurrence_layer(occurrence_type)  # raises with the full vocabulary
@@ -2930,10 +1736,6 @@ def insert_occurrence(
     )
 
 
-#: `occurrence`, with `occurrence_id` and `entity_id` put back off `node`. The
-#: entity join is a LEFT one: an occurrence about the run names no entity, and a
-#: row that vanished because its subject could not be resolved would be an event
-#: this artifact holds and no reader can see.
 _OCCURRENCE_SELECT = """
 SELECT o.*,
        n.node_id AS occurrence_id,
@@ -2951,14 +1753,7 @@ def read_occurrences(
     entity_id: str | None = None,
     layer: Literal["A", "B"] | None = None,
 ) -> list[sqlite3.Row]:
-    """Occurrences matching the filters, ordered by `(t, seq)`.
-
-    `t` alone is not a total order at this layer and is much further from being
-    one than at the edge layer: the whole point of the occurrence timestamp is
-    that it is coarse, so several events routinely share one. `seq` breaks the
-    tie by emission order so two reads of one artifact agree — without implying
-    that the tie-break carries timing information the record does not have.
-    """
+    """Occurrences matching the filters, ordered by `(t, seq)`."""
     if occurrence_type is not None:
         occurrence_layer(occurrence_type)  # refuses an unknown type, not []
     clauses: list[str] = []
@@ -2966,10 +1761,6 @@ def read_occurrences(
     if entity_id is not None:
         key = node_key(conn, str(entity_id))
         if key is None:
-            # An id this artifact has never held matches no occurrence, which is
-            # the answer it gave before the surrogate keys arrived. Whether an
-            # empty list is evidence is the caller's question — `reg.query`
-            # refuses an undeclared entity before it ever reaches this.
             return []
         clauses.append("o.entity_key = ?")
         params.append(key)
@@ -2986,30 +1777,8 @@ def read_occurrences(
     )
 
 
-# --------------------------------------------------------------------------
-# The attestation records (issue #45).
-#
-# Two functions in and two out, and the only thing that happens in between is a
-# rename. Everything that could make a stored record differ from the record that
-# was signed — a re-serialized polygon, a reformatted float, a recomputed MAC —
-# is a thing this module deliberately does not do. See the module header.
-# --------------------------------------------------------------------------
-
-
 def _record_types() -> tuple[type, type, type]:
-    """`(Declaration, Verdict, Acknowledgment)`, imported here, not at module scope.
-
-    `reg.declare` reaches `reg.stream` through `reg.chain` — the canonical
-    serialization commits floats at the raw stream's own precision, deliberately
-    (`reg/chain.py`). `reg.query` imports *this* module, and Claim 2's "answered
-    from the graph alone" is held as a property of the import graph rather than
-    as a promise: `tests/test_query.py` fails if `import reg.query` puts the
-    stream reader in `sys.modules` by any route, including this one.
-
-    So the record classes are imported where they are used. It is the same move
-    `reg.graph._resolve_world` makes for the same kind of reason, and it costs
-    one dict lookup per call.
-    """
+    """`(Declaration, Verdict, Acknowledgment)`, imported here, not at module scope."""
     from reg.declare import Declaration
     from reg.enforce import Acknowledgment, Verdict
 
@@ -3017,21 +1786,7 @@ def _record_types() -> tuple[type, type, type]:
 
 
 def insert_declaration(conn: sqlite3.Connection, declaration: object) -> str:
-    """Store one `Declaration` verbatim. Idempotent on `declaration_id`.
-
-    **This does not check the MAC, and it cannot.** The store holds no keys. A
-    declaration whose MAC does not match is stored exactly as it arrived and
-    comes back out of `read_declarations` still failing verification under the
-    key that signed the original — persistence is not an opportunity to launder
-    a record, and a store able to recompute a MAC is a store able to repair a
-    chain nobody should be able to repair.
-
-    Raises:
-        StoreError: the argument is not a `Declaration`, or an id already in the
-            artifact carries different contents. The second is either a hash
-            collision or two records given one id, and either way the two
-            histories would merge into an answer about neither.
-    """
+    """Store one `Declaration` verbatim. Idempotent on `declaration_id`."""
     _require_record_tables(conn, "storing a declaration")
     declaration_type, _, _ = _record_types()
     if not isinstance(declaration, declaration_type):
@@ -3058,25 +1813,7 @@ def insert_declaration(conn: sqlite3.Connection, declaration: object) -> str:
 
 
 def insert_verdict(conn: sqlite3.Connection, verdict: object) -> str:
-    """Store one `Verdict` verbatim. Idempotent on `verdict_id`.
-
-    A verdict naming a declaration is refused unless that declaration is already
-    in the artifact: an `ADJUDICATED` edge to a record nobody holds is an audit
-    answer nobody can check, and the join that would read it returns nothing —
-    which is indistinguishable from "this declaration was never adjudicated".
-    Store the declarations of a run before its verdicts.
-
-    A verdict naming *no* declaration is stored as it stands. `None` there is a
-    finding rather than a gap: it is what `no_declaration` and `watchdog_expiry`
-    look like in the record.
-
-    Like `insert_declaration`, this checks no MAC and recomputes no hash.
-
-    Raises:
-        StoreError: the argument is not a `Verdict`, it names a declaration this
-            artifact does not hold, or an id already present carries different
-            contents.
-    """
+    """Store one `Verdict` verbatim. Idempotent on `verdict_id`."""
     _require_record_tables(conn, "storing a verdict")
     _, verdict_type, _ = _record_types()
     if not isinstance(verdict, verdict_type):
@@ -3107,27 +1844,7 @@ def insert_verdict(conn: sqlite3.Connection, verdict: object) -> str:
 
 
 def insert_acknowledgment(conn: sqlite3.Connection, ack: object) -> str:
-    """Store one `Acknowledgment` verbatim. Idempotent on `ack_id` (issue #247).
-
-    An acknowledgment naming a verdict this artifact does not hold is **refused**.
-    That is `insert_verdict`'s rule pointed at the other reference, and it is the
-    stronger case of the two: `verdict.declaration_key` is nullable because a
-    verdict naming no declaration is a finding — `no_declaration` and
-    `watchdog_expiry` look exactly like that — while an acknowledgment of nothing
-    is the pre-emptive clearance `reg.enforce.Enforcer.acknowledge` refuses to
-    issue. Stored, it would be a record saying a passivation was cleared with no
-    passivation in the file to point at, and the ACKNOWLEDGED edge would name a
-    verdict nobody could look up. Store a run's verdicts before its
-    acknowledgments.
-
-    Like `insert_declaration` and `insert_verdict`, this checks no MAC and
-    recomputes no hash.
-
-    Raises:
-        StoreError: the argument is not an `Acknowledgment`, it names a verdict
-            this artifact does not hold, or an id already present carries
-            different contents.
-    """
+    """Store one `Acknowledgment` verbatim. Idempotent on `ack_id` (issue #247)."""
     _require_record_tables(conn, "storing an acknowledgment")
     _, _, ack_type = _record_types()
     if not isinstance(ack, ack_type):
@@ -3155,20 +1872,7 @@ def insert_acknowledgment(conn: sqlite3.Connection, ack: object) -> str:
 
 
 def insert_epoch_head(conn: sqlite3.Connection, epoch_head: object) -> None:
-    """Store one `EpochHead` verbatim. Idempotent on `(chain, epoch)`.
-
-    Like the record inserts this checks no signature and recomputes nothing —
-    the store holds no keys, and a store able to recompute a checkpoint is a
-    store able to repair a chain nobody should be able to repair. The type is
-    imported here, not at module scope: `reg.chain` imports this module, so
-    the module scope cannot name it.
-
-    Raises:
-        StoreError: the argument is not an `EpochHead`, or `(chain, epoch)`
-            already holds a different head. The second is two different
-            histories for one epoch, and either way the two would merge into
-            an answer about neither.
-    """
+    """Store one `EpochHead` verbatim. Idempotent on `(chain, epoch)`."""
     _require_record_tables(conn, "storing an epoch head")
     from reg.chain import EpochHead
 
@@ -3230,19 +1934,7 @@ def store_anchor_receipt(
     scheme: str,
     receipt: bytes,
 ) -> None:
-    """Persist one anchor receipt: the TSA's TimeStampResp DER, verbatim.
-
-    Refuses anything that is not shaped like a receipt — a non-bytes blob, an
-    empty one — and refuses a second, *different* receipt for one
-    `(chain, epoch, scheme)`. Re-storing the identical bytes is a no-op: a
-    build that anchors twice (a retry after a failed close) must not fail on
-    its own earlier receipt, and identical bytes are the same anchor.
-
-    Raises:
-        StoreError: a refusal above, or `(chain, epoch, scheme)` already holds
-            a different receipt. Two different tokens for one epoch would merge
-            into an answer about neither.
-    """
+    """Persist one anchor receipt: the TSA's TimeStampResp DER, verbatim."""
     _require_record_tables(conn, "storing an anchor receipt")
     if chain not in ("policy", "enforcement"):
         raise StoreError(
@@ -3280,22 +1972,7 @@ def store_anchor_receipt(
 
 
 def read_acknowledgments(conn: sqlite3.Connection) -> list:
-    """Every stored acknowledgment, reconstructed, ordered by `(seq, ack_id)`.
-
-    The same contract as `read_verdicts`, under the same key. `seq` is a position
-    in the enforcement chain and not a numbering of its own, so this order and
-    `read_verdicts`' order interleave into the one the enforcer wrote — which is
-    what `reg.chain` merges them into before it walks a link.
-
-    The verdict join is an inner one and reaches `node`, not `verdict`: the
-    column is NOT NULL, so an acknowledgment whose verdict *row* was removed
-    still resolves its id through `node` and comes back naming the record that is
-    gone. That reference is inside the enforcement MAC, and it is what
-    `reg.chain._cross_referenced_records` reads.
-
-    Raises:
-        StoreError: a row cannot be reconstructed as the record it claims to be.
-    """
+    """Every stored acknowledgment, reconstructed, ordered by `(seq, ack_id)`."""
     _require_record_tables(conn, "reading the acknowledgments back")
     _, _, ack_type = _record_types()
     rows = conn.execute(
@@ -3343,25 +2020,7 @@ def _record_bytes(value: object, column: str, record_id: str) -> bytes:
 
 
 def read_declarations(conn: sqlite3.Connection) -> list:
-    """Every stored declaration, reconstructed, ordered by `(seq, declaration_id)`.
-
-    `seq` is the chain's own order and is what the record commits to; the id
-    breaks a tie, because a replayed `seq` is a fault this artifact is required
-    to be able to hold rather than a state it may refuse. The order is total, so
-    two reads of one artifact agree.
-
-    What comes back is the record as it was signed, so
-    `reg.declare.verify_declaration` gives the same answer it gave before the
-    record was written. That round trip is the whole reason the columns are the
-    dataclass fields.
-
-    Raises:
-        StoreError: a row cannot be reconstructed — a malformed MAC, an
-            unreadable envelope, a value outside a vocabulary. Each is a
-            could-not-evaluate about a record this artifact holds, and it is
-            raised rather than skipped: a reader that silently dropped it would
-            report a shorter chain with no break in it.
-    """
+    """Every stored declaration, reconstructed, ordered by `(seq, declaration_id)`."""
     _require_record_tables(conn, "reading the declarations back")
     declaration_type, _, _ = _record_types()
     rows = conn.execute(
@@ -3401,22 +2060,9 @@ def read_declarations(conn: sqlite3.Connection) -> list:
 
 
 def read_verdicts(conn: sqlite3.Connection) -> list:
-    """Every stored verdict, reconstructed, ordered by `(seq, verdict_id)`.
-
-    The same contract as `read_declarations`, under the enforcement key. Note
-    that this is **not** one row per declaration: a verdict is per commanded
-    action, so one declaration is adjudicated repeatedly and a run routinely
-    holds tens of verdicts naming the same `declaration_id` with different
-    outcomes (`reg.enforce`, module header).
-    """
+    """Every stored verdict, reconstructed, ordered by `(seq, verdict_id)`."""
     _require_record_tables(conn, "reading the verdicts back")
     _, verdict_type, _ = _record_types()
-    # The declaration join is a LEFT one and reaches `node`, not `declaration`:
-    # a verdict naming no declaration is a finding rather than a gap, and a
-    # verdict whose declaration row was *removed* still named it when it was
-    # signed. Reading the id off the record table would silently rewrite the
-    # record to say it named nothing, and its MAC would then fail for a reason
-    # nobody could trace to a deletion.
     rows = conn.execute(
         """
         SELECT v.*, n.node_id AS verdict_id, dn.node_id AS declaration_id
@@ -3471,33 +2117,7 @@ def insert_robot_config(
     base_pose: str | None,
     base_pose_source: str | None,
 ) -> str:
-    """A joint configuration that anchors a retained relationship, or an envelope.
-
-    "Or an envelope" is issue #28: an envelope whose geometry was discarded is
-    recomputed from the configuration it was computed from, so that configuration
-    has to survive. It is the cheaper half of the same information — a few dozen
-    characters of joint text against a WKB polygon.
-
-    `q` and `qd` are text, formatted by the caller. Text rather than a float
-    column per joint because the joint count is a property of the robot and not
-    of the schema, and because the artifact should read back exactly the digits
-    the raw stream carried rather than whatever a float column round-trips to.
-
-    `base_pose` is `x,y,theta` in the room and `base_pose_source` is a
-    `reg.types.PoseSource` value; both are **required arguments with no default**
-    and both are `None` for a configuration whose base pose this artifact does
-    not record (issue #166). That is the `Limits.source` discipline applied to
-    the field it was written for: `None` here says *nobody recorded where the
-    base was*, and a default would make that indistinguishable from a run whose
-    base was known to be at the origin. It is also the same text argument as `q`
-    — the digits the raw stream carried, not what a REAL column renders.
-
-    Writing a pose into an artifact that states `meta[base_frame]` is refused.
-    Those are two different claims about the same run — *the base was bolted
-    here*, a mounting fact, and *the base was there at this instant*, a room-frame
-    estimate that inherits a perceiver — and an artifact making both leaves every
-    reader of a retained `outer_radius` to choose which centre it is about.
-    """
+    """A joint configuration that anchors a retained relationship, or an envelope."""
     base_pose = None if base_pose is None else str(base_pose)
     base_pose_source = (
         None if base_pose_source is None else str(base_pose_source)
@@ -3548,12 +2168,7 @@ def insert_robot_config(
 def config_base_pose(
     conn: sqlite3.Connection, config_id: str
 ) -> tuple[str, str] | None:
-    """The `(base_pose, base_pose_source)` a configuration states, or `None`.
-
-    `None` is *this artifact records no base pose for that configuration*, and it
-    is not an answer about where the base was. `reg.graph.envelope_frame` is what
-    turns the two cases into a frame or into a refusal.
-    """
+    """The `(base_pose, base_pose_source)` a configuration states, or `None`."""
     row = conn.execute(
         "SELECT c.base_pose AS base_pose, c.base_pose_source AS source "
         "FROM robot_config c JOIN node n ON n.node_key = c.config_key "
@@ -3574,26 +2189,7 @@ def config_base_pose(
 def _room_frame_endpoint(
     conn: sqlite3.Connection, kind: str, node_key: int
 ) -> tuple[str, str] | None:
-    """The posed configuration one edge endpoint rests on, or `None` (issue #166).
-
-    `(config_id, base_pose)` for an endpoint that is a `RobotConfig` stating a
-    pose, or an `Envelope` computed from one. `None` for every other kind, and
-    for a configuration that states no pose.
-
-    **This is a taint, and it travels through the envelope on purpose.** An
-    envelope row names the configuration it was computed from precisely so the
-    polygon can be recomputed and so its `outer_radius` has a centre; if that
-    configuration is in the room, then so is the region, and so is anything a
-    reader concludes from an edge naming it. Reading the pose off the endpoint
-    rather than trusting the caller is the same rule the layer column has always
-    been under: no layer tag is ever written by an omission, and nobody has to
-    remember this one either.
-
-    It reads *whether* there is a pose and never which `PoseSource` produced it.
-    Both are Layer B (docs/sufficiency.md §5.6), so a mapping from provenance to
-    layer would have nothing to say and would be the mislabelling
-    `tests/test_layer_boundary.py` scans for.
-    """
+    """The posed configuration one edge endpoint rests on, or `None` (issue #166)."""
     if kind == "RobotConfig":
         row = conn.execute(
             "SELECT n.node_id AS config_id, c.base_pose AS base_pose "
@@ -3620,24 +2216,7 @@ def _room_frame_endpoint(
 def _endpoint_pose_input(
     conn: sqlite3.Connection, kind: str, node_key: int
 ) -> LayerInput | None:
-    """The `base_pose_source` one edge endpoint rests on, as a basis row.
-
-    `_room_frame_endpoint`'s reach read for its *provenance* rather than for its
-    refusal: a `RobotConfig` endpoint, or an `Envelope` endpoint through the
-    configuration it was computed from. Every other kind reaches no configuration
-    and contributes no input — which is a fact about the endpoint and not a
-    missing row.
-
-    An endpoint that reaches a configuration stating **no** pose contributes
-    `BASIS_NO_POSE` at layer `A`. That is the stated absence `BASIS_NO_POSE`
-    exists for: it is what makes the `A` legitimate rather than unexamined.
-
-    **The layer here follows the presence of a pose and never its `PoseSource`.**
-    Both provenances are Layer B in the room (docs/sufficiency.md §5.6) and
-    `tests/test_layer_boundary.py::test_no_function_in_reg_maps_a_pose_provenance_to_a_layer`
-    is what keeps that mapping from being written; the source is recorded as the
-    row's *value*, which is a record and not a decision.
-    """
+    """The `base_pose_source` one edge endpoint rests on, as a basis row."""
     if kind == "RobotConfig":
         row = conn.execute(
             "SELECT base_pose_source FROM robot_config WHERE config_key = ?",
@@ -3664,19 +2243,7 @@ def _endpoint_pose_input(
 
 
 def edge_basis(conn: sqlite3.Connection, edge_id: int) -> tuple[LayerInput, ...]:
-    """What one edge's `layer` tag was computed from, read back off the file.
-
-    The rows `open_edge` wrote, in `seq` order, as the objects it wrote them
-    from. `layer_from_basis` over the result is the edge's tag, and a reader who
-    wants to check rather than trust compares the two.
-
-    Raises:
-        StoreError: this artifact holds no edge with that id, or holds the edge
-            and no basis for it. The second is a could-not-evaluate and never an
-            empty basis: an edge whose basis is missing is one whose tag cannot
-            be checked, and returning `()` for it would let `layer_from_basis`
-            refuse somewhere that could not say which edge it was about.
-    """
+    """What one edge's `layer` tag was computed from, read back off the file."""
     edge = conn.execute(
         "SELECT layer FROM edge WHERE edge_id = ?", (int(edge_id),)
     ).fetchone()
@@ -3708,20 +2275,8 @@ def edge_basis(conn: sqlite3.Connection, edge_id: int) -> tuple[LayerInput, ...]
     )
 
 
-# --------------------------------------------------------------------------
-# Edges
-# --------------------------------------------------------------------------
-
-
 def _require_node(conn: sqlite3.Connection, kind: str, node_id: str) -> int:
-    """The surrogate key for a node of `kind`, or a `StoreError` naming what is
-    missing.
-
-    One statement, not two: the id is resolved and the payload row is checked in
-    the same join, because "this artifact has never held that id" and "that id is
-    a node of some other kind" are both this refusal and neither is worth a
-    second round trip on a path that runs twice per edge.
-    """
+    """The surrogate key for a node of `kind`, or a `StoreError` naming what is"""
     if kind in RECORD_KINDS:
         _require_record_tables(conn, f"an edge to the {kind} {node_id!r}")
     table, key_column = NODE_TABLES[kind]
@@ -3742,15 +2297,7 @@ def _require_node(conn: sqlite3.Connection, kind: str, node_id: str) -> int:
 def _endpoint_kind(
     spec_kind: str | frozenset[str], given: str | None, edge_type: str, side: str
 ) -> str:
-    """The node kind for one end of an edge. From the spec unless it says to ask.
-
-    A fixed kind is not the caller's to state: passing one that disagrees is
-    refused rather than honoured, because the spec is the vocabulary's single
-    definition. A polymorphic one — `FOLLOWS`, and only `FOLLOWS` — must be
-    stated, and must be inside the set. There is no fallback to a first or a
-    likeliest kind: an edge stored against the wrong table is a dangling
-    reference that every join reads as "the relationship never held".
-    """
+    """The node kind for one end of an edge. From the spec unless it says to ask."""
     if isinstance(spec_kind, str):
         if given is not None and given != spec_kind:
             raise StoreError(
@@ -3778,16 +2325,7 @@ def _endpoint_kind(
 def _edge_layer(
     spec_layer: Layer | frozenset[Layer], given: Layer | None, edge_type: str
 ) -> Layer:
-    """The layer one edge carries. From the spec unless the spec says to ask.
-
-    The same shape as `_endpoint_kind`, and for a stronger reason. A fixed layer
-    is not the caller's to state and disagreeing with it is refused. A layer that
-    varies — `HAS_ENVELOPE`, whose provenance decides it (issue #84) — must be
-    stated, and there is no fallback: falling back to `A` would tag an envelope
-    computed from a perception-derived speed cap as certifiable evidence, which
-    is precisely the failure that has no other detector. Claim 3 is a query over
-    this column, so an omission here is an answer nobody wrote.
-    """
+    """The layer one edge carries. From the spec unless the spec says to ask."""
     if isinstance(spec_layer, str):
         if given is not None and given != spec_layer:
             raise StoreError(
@@ -3819,18 +2357,7 @@ def _edge_basis(
     given: Sequence[LayerInput] | None,
     edge_type: str,
 ) -> tuple[LayerInput, ...]:
-    """The basis rows one edge's caller states. From the caller, or refused.
-
-    The same shape as `_edge_layer` and under the same rule: a layer that is a
-    property of the type has a basis that is a property of the type, so stating
-    one is refused; a layer that varies has a basis that varies, so *not* stating
-    one is refused and there is nothing to fall back on.
-
-    `ENVELOPE_BASIS_INPUTS` has to be complete and in order. A partial basis is
-    not a smaller basis — it is an input nobody stated, and an input nobody
-    stated is precisely what a reader checking the tag would take for an input
-    that did not matter.
-    """
+    """The basis rows one edge's caller states. From the caller, or refused."""
     if isinstance(spec_layer, str):
         if given is not None:
             raise StoreError(
@@ -3892,52 +2419,7 @@ def open_edge(
     layer: Layer | None = None,
     basis: Sequence[LayerInput] | None = None,
 ) -> int:
-    """Insert an edge and return its `edge_id`. `t_end` defaults to `t_start`.
-
-    That default is not an invented value: an interval observed at exactly one
-    instant *is* `[t, t]`, and `extend_edge` is how it grows. It is the only
-    honest starting point — an open-ended `t_end` would have to be `NULL` or an
-    invented horizon, and both read as "still true" long after the relationship
-    stopped holding.
-
-    The layer comes from `EDGE_SPECS` and never from the caller — except for the
-    one edge type whose layer is not a property of its type. `layer` is required
-    for `HAS_ENVELOPE`, whose region is Layer A or Layer B according to
-    `reg.envelope.envelope_layer` (issues #84 and #252), and refused for every
-    other type. The endpoint kinds work the same way: `src_kind` and `dst_kind`
-    are required for `FOLLOWS`, which joins two declarations in the policy chain
-    and any two of a verdict and an acknowledgment in the enforcement one, and
-    are refused for every other type.
-
-    **`basis` travels with that layer and is required with it** (issue #252). It
-    is what the tag was computed from — `ENVELOPE_BASIS_INPUTS`, in order, from
-    `reg.envelope.envelope_layer_basis` — and it is refused for every type whose
-    layer is a property of its type, because for those the type *is* the basis
-    and this function writes that row itself. Three refusals come out of it and
-    each is a wrong answer that has no other detector:
-
-    * a `HAS_ENVELOPE` edge with **no** basis, or with a partial one. A basis
-      that can be absent is one a reader cannot rely on, so an edge whose tag
-      cannot be checked is not written rather than written unchecked.
-    * a basis that **disagrees** with the tag — `layer_from_basis` over the rows
-      is not the layer being written. That is the case a per-envelope basis
-      could not express (issue #249) and the reason this granularity was chosen.
-    * a basis naming an input this schema does not derive a tag from, or one
-      naming the pose, which is read off the endpoint here and never taken from
-      the call site.
-
-    The pose input is appended by this function from each endpoint that reaches
-    a `robot_config`, deduplicated: an edge whose two endpoints reach the same
-    provenance consulted it once, and two endpoints reaching different ones are
-    two inputs. That is the same read the room-frame refusal below makes, from
-    the same rows, so the refusal and the basis cannot disagree about what the
-    file says.
-
-    The metric argument for the edge type is required and the other one must be
-    absent: an `INTERSECTS` with no `overlap_area` answers "how much" with
-    `NULL`, which compares false against every threshold and turns an incident
-    into a non-incident.
-    """
+    """Insert an edge and return its `edge_id`. `t_end` defaults to `t_start`."""
     spec = EDGE_SPECS.get(edge_type)
     if spec is None:
         possible_layers(edge_type)  # raises with the full vocabulary
@@ -3966,19 +2448,6 @@ def open_edge(
     src_key = _require_node(conn, resolved_src, str(src_id))
     dst_key = _require_node(conn, resolved_dst, str(dst_id))
 
-    # THE ROOM-FRAME TAINT (issue #166). Every rule above derives the layer from
-    # the edge *type*, and one derives it from the provenance of the `Limits`
-    # (issue #84). Neither can see this one: a base pose reaches an edge through
-    # a value on a row it names, under field names — `base_pose`, `x`, `y`,
-    # `theta` — that no word check would ever hold against the world, and the
-    # edge it reaches names no `Entity`. That is what makes it the first way a
-    # Layer A attestation edge could depend on something outside the robot,
-    # docs/sufficiency.md §5.6 and §5.8.
-    #
-    # The layer is checked first and the rows are read only for an `A`, which is
-    # not an optimisation dressed as a rule: a `B` edge is already tagged with
-    # the dependency, so there is nothing for the pose to change about it. Every
-    # entity-naming edge takes that path and never touches the two lookups.
     if resolved_layer == "A" and (
         posed := _room_frame_endpoint(conn, resolved_src, src_key)
         or _room_frame_endpoint(conn, resolved_dst, dst_key)
@@ -4005,12 +2474,6 @@ def open_edge(
             )
         )
 
-    # THE BASIS (issue #252). The rows the caller stated, plus the pose this
-    # function read for itself, plus — for a type whose layer is a property of
-    # its type — the type. Assembled here rather than at the call site for the
-    # reason the refusal above is here: an input a caller has to remember is an
-    # input a caller forgets, and a forgotten one is silence in a table whose
-    # whole purpose is to make silence impossible to mistake for a check.
     full_basis: list[LayerInput] = list(stated_basis)
     for kind, key in (
         (resolved_src, src_key),
@@ -4020,10 +2483,6 @@ def open_edge(
         if found is not None and found not in full_basis:
             full_basis.append(found)
     if isinstance(spec.layer, str):
-        # The type fixes the layer, so the type is the basis and the pose is not
-        # an input to it: an endpoint stating one is the refusal above, which
-        # this write never reaches. Reading the pose for a `B` edge would price
-        # a lookup that decided nothing.
         full_basis = [
             LayerInput(
                 name=BASIS_EDGE_TYPE,
@@ -4091,13 +2550,7 @@ def open_edge(
 
 
 def extend_edge(conn: sqlite3.Connection, edge_id: int, t_end: float) -> None:
-    """Extend an edge's interval to `t_end`. This is the incremental principle.
-
-    Refuses to move `t_end` **backwards**. Shrinking an interval would silently
-    delete time in which the relationship was observed to hold, and there is no
-    situation in the incremental rule that calls for it — a relationship that
-    stops holding gets a *new* edge, it does not retract the old one.
-    """
+    """Extend an edge's interval to `t_end`. This is the incremental principle."""
     row = conn.execute(
         "SELECT t_start, t_end FROM edge WHERE edge_id = ?", (int(edge_id),)
     ).fetchone()
@@ -4116,16 +2569,6 @@ def extend_edge(conn: sqlite3.Connection, edge_id: int, t_end: float) -> None:
     )
 
 
-#: `edge`, with `src_id` and `dst_id` put back off `node` (issue #55). Two
-#: integer-primary-key lookups per row, and the columns a caller reads are the
-#: ones it read before — plus `src_key` and `dst_key`, which `reg.bench` needs to
-#: copy an edge without going back through an identifier.
-#:
-#: **LEFT joins, and it matters.** An edge whose endpoint has no `node` row is a
-#: broken artifact, and it has to come back *visibly* broken — with a NULL id a
-#: reader can refuse on — rather than silently disappear from the result. An
-#: inner join would turn a damaged file into a quiet one, which is the failure
-#: mode every three-state check in this project exists to prevent.
 _EDGE_SELECT = """
 SELECT e.edge_id      AS edge_id,
        e.type         AS type,
@@ -4153,33 +2596,15 @@ def read_edges(
     layer: Literal["A", "B"] | None = None,
     dst_id: str | None = None,
 ) -> list[sqlite3.Row]:
-    """Edges matching the filters, ordered by `(t_start, edge_id)`.
-
-    Ordering is total and deterministic: `t_start` alone is not, because several
-    relationships can transition in the same time quantum and docs/lossiness.md
-    Unanswerable #5 says their *order* is not retained. `edge_id` breaks the tie
-    by insertion order so that two reads of one artifact agree, without implying
-    the tie-break means anything about time.
-    """
+    """Edges matching the filters, ordered by `(t_start, edge_id)`."""
     if edge_type is not None:
-        # The vocabulary check, not the layer: `possible_layers` refuses an
-        # unknown type rather than returning [], and unlike `layer_of` it can
-        # answer for a type whose layer varies with its Limits (issue #84).
         possible_layers(edge_type)
     clauses: list[str] = []
     params: list[object] = []
     if dst_id is not None:
         key = node_key(conn, str(dst_id))
         if key is None:
-            # No node has ever carried that id, so no edge can name it. The same
-            # empty list this returned before the surrogate keys arrived — and,
-            # as then, whether an empty list is evidence is a question for the
-            # caller: `reg.query._require_entity` refuses an undeclared entity
-            # rather than letting one reach here.
             return []
-        # The filter is on the surrogate, which is what `edge_by_type_dst`
-        # indexes; the readable id is resolved once, here, rather than once per
-        # candidate row.
         clauses.append("e.dst_key = ?")
         params.append(key)
     for column, value in (("e.type", edge_type), ("e.layer", layer)):

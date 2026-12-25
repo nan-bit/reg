@@ -1,115 +1,4 @@
-"""Rekor v2 transparency-log anchoring for epoch heads. **Layer A** — part of the record.
-
-WHAT THIS MODULE IS
--------------------
-`reg.commit` proves a second on-site party saw the chain heads.
-`reg.anchor_tsa` proves the epoch heads existed by a real instant, to a
-timestamp authority with no relationship to the operator. This module proves
-the epoch heads were **published**: at artifact close, every closed epoch
-head — 32 bytes, and the only thing that ever leaves the operator boundary —
-is named as the subject of an in-toto v1 statement, wrapped in a DSSE
-envelope, and the envelope's SHA-256 digest is submitted to a Rekor v2
-transparency log as a hashedrekord entry. Rekor v2 answers only once the
-entry is integrated, so the response already carries the signed inclusion
-proof; the proof is persisted in the artifact's `anchor_receipts` table as
-canonical JSON.
-
-WHY A LOG, GIVEN THE TIMESTAMP
-------------------------------
-The TSA says "this head existed by this instant" — a private attestation
-between the operator and the authority. The log says "this head was
-published": anyone holding the log can see the entry, and a history re-issued
-offline cannot retroactively insert itself into a log whose checkpoints the
-world already saw. The two are layered, not alternative — an artifact may
-carry both, each independently verifiable — and `docs/limitations.md` §6 says
-where each stops.
-
-WHAT IT NEEDS FROM THE WORLD, AND WHEN
---------------------------------------
-One log submission per epoch head, at artifact close only, through a
-`RekorClient`. Verification is file I/O plus crypto: each receipt carries the
-log's entry, the DSSE envelope it was built from, and the log's public key —
-pinned from the TUF trusted root at anchor time and stored with the proof, per
-the design doc's §7. No service, no network, ever, at verify time: the
-artifact must check years later with nothing still running, so anchoring is a
-close-time operation and nothing about verification phones home.
-
-A NOTE ON THE SUBMITTER KEY
----------------------------
-Rekor v2's hashedrekord entries carry a signature and a verifier key, and the
-envelope they are built from is a signed DSSE envelope. This adapter signs
-each envelope with an **ephemeral ECDSA P-256 key generated at close** — pure
-Ed25519 has no externalized prehash and cannot back a hashedrekord entry
-(rekor-v2-spec §6.1.4, enforced by sigstore's own client). The key is
-discarded after the build; it carries no identity claim. What the anchor
-proves does not depend on it: the log's inclusion proof and checkpoint are
-what defeat the re-issuer, and the receipt lets a verifier check the whole
-chain — envelope signature against the entry's verifier key, entry digest
-against the envelope, inclusion proof against the checkpoint, checkpoint
-against the pinned log key.
-
-A NOTE ON THE SHAPE OF THE ENTRY
---------------------------------
-Rekor v2 speaks only hashedrekord (`HashedRekordLogEntryV002`); there is no
-DSSE entry type. The adapter follows the client specification
-(sigstore/rekor-tiles CLIENTS.md): the request carries `digest =
-SHA-256(PAE(envelope))` with the envelope's own signature, and the response's
-`canonicalizedBody` is the entry the log stored — kind `hashedrekord`,
-apiVersion `0.0.2` — whose leaf hash the inclusion proof is over. A response
-that does not parse as that shape is refused at anchor time and reported as
-could-not-evaluate at verify time, never silently accepted.
-
-A NOTE ON WIRING
-----------------
-`RekorV2Committer` implements the `(ChainHeads) -> Commitment` seam from
-`reg.commit`, but like `Rfc3161Committer` it needs the artifact connection to
-read the epoch heads it anchors and to persist the receipts. It is built at
-close time by `reg.graph.build`, which takes `rekor_client=` / `rekor_name=`
-beside the TSA's `tsa_client=` / `tsa_name=`; the two anchor adapters compose,
-and passing `commitment=` with either is refused — `meta[commitment]` names
-every scheme that ran, and the witness is a different kind of claim.
-
-OPERATIONAL NOTES
------------------
-* **Rate limits.** Rekor v2 blocks each submission until the entry is
-  integrated under a published checkpoint, so a close anchors one epoch at a
-  time and each request can take tens of seconds — longer under load. The
-  client's default timeout is two minutes per epoch; a close over many epochs
-  is slow, and that is the log's pacing, not this adapter's.
-* **Shard rotation.** Rekor v2 shards rotate roughly every six months, each
-  shard with its own URL and checkpoint key. The adapter pins the key of the
-  shard it wrote to, from the TUF trusted root, at anchor time; a verifier
-  years later checks the proof against the pinned key, never against a live
-  root. If the pin cannot be made — the TUF root names no log at the client's
-  URL — the build is refused rather than anchoring to a log nobody can name.
-* **Self-hosted logs.** The client takes any Rekor v2 base URL, and the pin
-  takes any TUF repository URL; a sovereign deployment points both at its own
-  infrastructure and the artifact stays verifiable the same way.
-
-THE THREE STATES
-----------------
-`verify_anchors` reports per epoch and overall, the same three outcomes
-`reg.anchor_tsa` reports and for the same reason:
-
-* **VALID** — every closed epoch's receipt parses, its entry's digest is
-  SHA-256 over the PAE of the receipt's envelope, the envelope's statement
-  names this artifact's epoch head, the envelope signature verifies against
-  the entry's verifier key, the inclusion proof chains to its root hash, and
-  the checkpoint signature verifies against the pinned log key with the
-  checkpoint's root hash equal to the proof's.
-* **INVALID** — a definite fault: any of the checks above fails on bytes that
-  parsed.
-* **COULD-NOT-EVALUATE** — the check could not run: no receipts at all, an
-  epoch with no receipt, a receipt or entry that does not parse, an entry of
-  an unknown kind, or no log key pinned in the receipt. Never resolves to
-  VALID.
-
-A verifier that does not trust the artifact's word for the log key compares
-the pinned key against the published TUF trusted root out of band: the entry's
-log id binds the proof to the key id, so a receipt that borrowed the real
-log's identity without its signature fails the checkpoint check rather than
-passing under a substituted key.
-"""
+"""Rekor v2 transparency-log anchoring for epoch heads. **Layer A** — part of the record."""
 
 from __future__ import annotations
 
@@ -121,11 +10,18 @@ import json
 import math
 import sqlite3
 import urllib.request
-from enum import Enum
 from pathlib import Path
 from typing import Callable
 
 from reg import store
+from reg.anchor_common import (
+    AnchorCheck,
+    AnchorState,
+    EpochAnchor,
+    aggregate_findings,
+    anchor_receipts as _anchor_receipts,
+    load_epoch_heads,
+)
 from reg.commit import REKOR_SCHEME, ChainHeads, Commitment
 
 __all__ = [
@@ -143,23 +39,13 @@ __all__ = [
     "verify_anchors",
 ]
 
-#: The in-toto statement type every envelope carries. The statement is
-#: reg's own shape — the log stores only its digest — and the type URI is
-#: what makes the anchored thing legible as an epoch-head attestation rather
-#: than an opaque 32 bytes.
 _STATEMENT_TYPE = "https://in-toto.io/Statement/v1"
 _PREDICATE_TYPE = "https://reg.dev/attestations/epoch-head/v1"
 _PAYLOAD_TYPE = "application/vnd.in-toto+json"
 
-#: The entry kind this adapter writes and the only one it reads. A receipt
-#: naming another kind is one this reader was not built for.
 _ENTRY_KIND = "hashedrekord"
 _ENTRY_API_VERSION = "0.0.2"
 
-#: Key algorithms this reader can verify a checkpoint against — the set
-#: sigstore's own keyring loads, by enum name so no import is needed to name
-#: them. A pinned key under any other algorithm is a check that cannot run,
-#: not a failed check.
 _KEYRING_ALGORITHMS = frozenset(
     {
         "PKIX_RSA_PKCS1V15_2048_SHA256",
@@ -174,28 +60,15 @@ _KEYRING_ALGORITHMS = frozenset(
 
 
 class RekorError(Exception):
-    """An anchor that will not be made, or a log exchange that failed.
-
-    Always loud, never a substitution — the same rule `reg.anchor_tsa`
-    states: an artifact carrying a receipt nobody can check is worse than
-    one carrying none, because only the second says so. A failed submission
-    refuses the build rather than recording a gap as an anchor.
-    """
+    """An anchor that will not be made, or a log exchange that failed."""
 
 
 class _CannotCheck(RekorError):
-    """The anchor check could not run, as opposed to failing.
-
-    A receipt that parses but names something this reader cannot evaluate —
-    an unknown key algorithm, a missing pinned key — is a finding about the
-    check, and `verify_anchors` reports it as COULD-NOT-EVALUATE, never as
-    INVALID and never as VALID.
-    """
+    """The anchor check could not run, as opposed to failing."""
 
 
 def _canonical(obj: object) -> bytes:
-    """Canonical JSON: sorted keys, no whitespace. Deterministic bytes for
-    every receipt the artifact stores."""
+    """Canonical JSON: sorted keys, no whitespace. Deterministic bytes for"""
     return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
 
 
@@ -217,13 +90,7 @@ def _statement_bytes(chain: str, epoch: int, head: bytes) -> bytes:
 
 
 def _pae(payload_type: str, payload: bytes) -> bytes:
-    """The DSSE Pre-Authentication Encoding over a payload type and payload.
-
-    `"DSSEv1" || len(type) || type || len(payload) || payload`, lengths as
-    ASCII decimal — the same encoding sigstore's client hashes for the
-    hashedrekord digest, so the digest this adapter submits is the digest the
-    log's own clients would compute.
-    """
+    """The DSSE Pre-Authentication Encoding over a payload type and payload."""
     return (
         b"DSSEv1 "
         + str(len(payload_type)).encode("ascii")
@@ -237,14 +104,7 @@ def _pae(payload_type: str, payload: bytes) -> bytes:
 
 
 def _sign_envelope(statement: bytes) -> tuple[bytes, bytes, bytes]:
-    """Sign a statement's PAE with an ephemeral ECDSA P-256 key.
-
-    Returns `(envelope_json, signature, public_key_der)`: the DSSE envelope as
-    canonical JSON bytes, the raw signature over the PAE, and the signer's
-    DER SubjectPublicKeyInfo. The key is generated here and discarded on
-    return — it authenticates the submission to the log and nothing else;
-    see the module docstring's note on the submitter key.
-    """
+    """Sign a statement's PAE with an ephemeral ECDSA P-256 key."""
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import (
@@ -269,11 +129,7 @@ def _sign_envelope(statement: bytes) -> tuple[bytes, bytes, bytes]:
 
 
 def _entry_request(digest: bytes, signature: bytes, public_der: bytes) -> bytes:
-    """The Rekor v2 `CreateEntryRequest` for one envelope, as JSON bytes.
-
-    Built through sigstore's own request models, so a malformed request is a
-    local `ValueError` rather than a confusing rejection from the log.
-    """
+    """The Rekor v2 `CreateEntryRequest` for one envelope, as JSON bytes."""
     from sigstore_models.common import v1 as common_v1
     from sigstore_models.rekor import v2 as rekor_v2
 
@@ -296,14 +152,7 @@ def _entry_request(digest: bytes, signature: bytes, public_der: bytes) -> bytes:
 
 
 class RekorClient(abc.ABC):
-    """The one log submission, behind an interface so tests never make it.
-
-    `submit` takes a hashedrekord `CreateEntryRequest` (JSON) and returns the
-    response body — the integrated `TransparencyLogEntry` (JSON). Rekor v2
-    blocks until the entry is under a published checkpoint, so a returned
-    response already carries the inclusion proof; the committer still verifies
-    every byte of it before anything is persisted.
-    """
+    """The one log submission, behind an interface so tests never make it."""
 
     @property
     @abc.abstractmethod
@@ -312,23 +161,11 @@ class RekorClient(abc.ABC):
 
     @abc.abstractmethod
     def submit(self, request: bytes) -> bytes:
-        """Submit one entry request; return the entry response body.
-
-        Raises:
-            RekorError: the exchange failed, or the response is empty.
-        """
+        """Submit one entry request; return the entry response body."""
 
 
 class HttpRekorClient(RekorClient):
-    """A `RekorClient` over HTTPS to a real Rekor v2 log.
-
-    POSTs the request to `{base_url}/api/v2/log/entries` and returns the
-    response body untouched — validation happens in the committer, against the
-    parsed entry, not against the HTTP layer. The default timeout is two
-    minutes: the log blocks each submission until the entry is integrated,
-    and the client specification tells clients to allow at least twenty
-    seconds.
-    """
+    """A `RekorClient` over HTTPS to a real Rekor v2 log."""
 
     def __init__(self, url: str, *, timeout_s: float = 120.0) -> None:
         if not isinstance(url, str) or not url.startswith("https://"):
@@ -377,41 +214,17 @@ class HttpRekorClient(RekorClient):
 
 @dataclasses.dataclass(frozen=True)
 class PinnedLogKey:
-    """A transparency log's checkpoint key, pinned at anchor time.
+    """A transparency log's checkpoint key, pinned at anchor time."""
 
-    Carried in every receipt so verification needs no live trusted root: the
-    key id binds the entry's log id to this key, and the checkpoint signature
-    is checked against it years later. A verifier that does not trust the
-    artifact's word for the key compares these bytes against the published
-    TUF trusted root out of band.
-    """
-
-    #: The log's base URL, as the TUF trusted root states it.
     base_url: str
-    #: The operator named by the trusted root, if it names one.
     operator: str | None
-    #: Hex of the log's key id — the non-truncated C2SP checkpoint key id the
-    #: entry's log id must equal.
     key_id_hex: str
-    #: DER SubjectPublicKeyInfo of the checkpoint key.
     public_key_der: bytes
-    #: sigstore algorithm name, e.g. `PKIX_ECDSA_P256_SHA_256`.
     key_details: str
 
 
 def pin_log_key(base_url: str, *, tuf_url: str | None = None) -> PinnedLogKey:
-    """Pin a Rekor v2 log's checkpoint key from the TUF trusted root.
-
-    Fetches the trusted root over TUF (network, at anchor time — never at
-    verify time) and returns the key of the transparency-log instance whose
-    base URL matches. If the root names no such log, the build is refused:
-    anchoring to a log nobody can name would write receipts no verifier could
-    place.
-
-    The import is local so that importing this module never requires sigstore:
-    reading an artifact — including a cold read of its anchor rows — must work
-    where no Rekor dependency is installed.
-    """
+    """Pin a Rekor v2 log's checkpoint key from the TUF trusted root."""
     from sigstore._internal.tuf import DEFAULT_TUF_URL, TrustUpdater
     from sigstore_models.trustroot import v1 as trustroot_v1
 
@@ -456,12 +269,7 @@ def pin_log_key(base_url: str, *, tuf_url: str | None = None) -> PinnedLogKey:
 
 
 def _parse_entry(response: bytes):
-    """Parse a log response into sigstore's `TransparencyLogEntry`.
-
-    Raises `RekorError` — at anchor time a response that does not parse is a
-    refused submission; at verify time the caller maps it to
-    could-not-evaluate.
-    """
+    """Parse a log response into sigstore's `TransparencyLogEntry`."""
     from sigstore.models import TransparencyLogEntry
     from sigstore_models.rekor.v1 import TransparencyLogEntry as _Inner
 
@@ -483,14 +291,7 @@ def _parse_entry(response: bytes):
 
 
 def _entry_digest(entry) -> bytes:
-    """The hashedrekord digest the log stored for this entry.
-
-    Parsed out of the entry's `canonicalizedBody` — the entry the log
-    actually stored, which is what the inclusion proof's leaf hash is over.
-    Anything that is not a hashedrekord v0.0.2 entry is refused: this reader
-    was built for one kind, and the client specification says to fail
-    gracefully on any other.
-    """
+    """The hashedrekord digest the log stored for this entry."""
     from sigstore_models.rekor import v2 as rekor_v2
 
     body = entry._inner.canonicalized_body
@@ -522,13 +323,7 @@ def _entry_digest(entry) -> bytes:
 
 
 def _check_entry_binds_envelope(entry, envelope: bytes, head: bytes) -> None:
-    """Refuse an entry that is not an anchor for this epoch's head.
-
-    Three bindings, each checked: the entry's stored digest is SHA-256 over
-    the PAE of the envelope the receipt carries; the envelope's statement
-    names this artifact's epoch head; the envelope's signature verifies
-    against the entry's own verifier key. Raises `RekorError`.
-    """
+    """Refuse an entry that is not an anchor for this epoch's head."""
     digest = _entry_digest(entry)
     try:
         envelope_doc = json.loads(envelope)
@@ -629,10 +424,7 @@ def _check_envelope_signature(entry, signature: bytes, pae: bytes) -> None:
 
 
 def _check_inclusion_proof(entry) -> None:
-    """The inclusion proof chains the entry's leaf to its root hash.
-
-    Pure Merkle math (RFC 6962) — no trust involved. Raises `RekorError`.
-    """
+    """The inclusion proof chains the entry's leaf to its root hash."""
     from sigstore._internal.merkle import verify_merkle_inclusion
     from sigstore.errors import VerificationError
 
@@ -646,12 +438,7 @@ def _check_inclusion_proof(entry) -> None:
 
 
 def _check_checkpoint(entry, log_key: PinnedLogKey) -> None:
-    """The checkpoint signature verifies against the pinned log key.
-
-    Raises `RekorError` on a bad signature (a finding about the artifact)
-    and `_CannotCheck` where the check cannot run (a finding about the
-    check).
-    """
+    """The checkpoint signature verifies against the pinned log key."""
     from sigstore._internal.rekor.checkpoint import verify_checkpoint
     from sigstore._internal.trust import Keyring, RekorKeyring
     from sigstore.errors import VerificationError
@@ -691,32 +478,13 @@ def _check_checkpoint(entry, log_key: PinnedLogKey) -> None:
 
 @dataclasses.dataclass(frozen=True)
 class RekorV2Committer:
-    """The Rekor `Committer`: one log entry per closed epoch head.
-
-    Call it with a `ChainHeads` and it anchors every epoch head the artifact
-    holds — `(chain, epoch)` rows from `epoch_heads`, in `(chain, epoch)`
-    order — persists each inclusion proof to `anchor_receipts` as canonical
-    JSON, and returns a `Commitment` under `rekor-v2-inclusion-v1`. The
-    `token` on that commitment is the base64 of the *last* anchored receipt;
-    per-epoch verification reads `anchor_receipts`, where every proof lives.
-
-    `conn` is the artifact connection the build is writing: the committer
-    reads the epoch heads it anchors from it and persists the receipts to it,
-    in the build's own transaction, so a failed anchor refuses the build
-    rather than leaving a half-anchored file.
-
-    `key_pinner` resolves the log's checkpoint key from the TUF trusted root
-    at close time; it is a parameter (defaulting to the real fetch) so tests
-    pin a fixture key without touching the network.
-    """
+    """The Rekor `Committer`: one log entry per closed epoch head."""
 
     rekor: RekorClient
     conn: sqlite3.Connection
     rekor_name: str
     key_pinner: Callable[[str], PinnedLogKey] = pin_log_key
 
-    #: Named on the class so a caller can report which scheme it is about to
-    #: use without having to run it.
     scheme: str = REKOR_SCHEME
 
     def __post_init__(self) -> None:
@@ -812,87 +580,15 @@ class RekorV2Committer:
         return receipt
 
 
-@dataclasses.dataclass(frozen=True)
-class EpochAnchor:
-    """One epoch's anchor, as checked: which epoch, what was found."""
-
-    chain: str
-    epoch: int
-    state: "AnchorState"
-    reason: str
-
-
-class AnchorState(Enum):
-    """The three outcomes of an anchor check. No fourth, and no bool.
-
-    The same three `reg.commit.CommitmentState` has, for the same reason:
-    `INVALID` is a finding about the artifact, `COULD_NOT_EVALUATE` is a
-    finding about the *check*, and an unchecked anchor must never read as a
-    checked one.
-    """
-
-    #: Every closed epoch's proof parses, names this artifact's epoch head,
-    #: and chains to a checkpoint signed by the pinned log key.
-    VALID = "VALID"
-    #: A definite fault: an entry's digest is not this artifact's envelope, a
-    #: statement does not name its head, or a proof or checkpoint does not
-    #: verify.
-    INVALID = "INVALID"
-    #: Nothing was learned: no receipts, an epoch with no receipt, a receipt
-    #: or entry that does not parse, an entry of an unknown kind, or no log
-    #: key pinned in the receipt. **Never resolves to VALID.**
-    COULD_NOT_EVALUATE = "COULD-NOT-EVALUATE"
-
-
-@dataclasses.dataclass(frozen=True)
-class AnchorCheck:
-    """The result of `verify_anchors`: a state, the reason, and the per-epoch
-    findings.
-
-    `bool(check)` raises, for `reg.commit.CommitmentCheck.__bool__`'s reason:
-    `if verify_anchors(...)` reads as "is this artifact anchored", and an
-    artifact whose proofs nobody checked is neither yes nor no.
-    """
-
-    state: AnchorState
-    reason: str
-    epochs: tuple[EpochAnchor, ...] = ()
-
-    def __bool__(self) -> bool:  # pragma: no cover - exercised via pytest.raises
-        raise TypeError(
-            "an AnchorCheck has three states and cannot be used as a bool. "
-            f"This one is {self.state.value}: {self.reason}. Compare .state "
-            "against AnchorState.VALID / INVALID / COULD_NOT_EVALUATE."
-        )
-
-    def describe(self) -> str:
-        """One line: the verdict and why."""
-        return f"{self.state.value} [{REKOR_SCHEME}]: {self.reason}"
-
-
 def anchor_receipts(
     conn: sqlite3.Connection, *, scheme: str = REKOR_SCHEME
 ) -> list[tuple[str, int, bytes]]:
     """Every anchor receipt under `scheme`: `(chain, epoch, receipt JSON)`."""
-    try:
-        rows = conn.execute(
-            "SELECT chain, epoch, receipt FROM anchor_receipts "
-            "WHERE scheme = ? ORDER BY chain, epoch",
-            (scheme,),
-        ).fetchall()
-    except sqlite3.OperationalError:
-        # An artifact from before the table existed holds no receipts, which
-        # is a fact about the file and not a fault in it.
-        return []
-    return [(str(r["chain"]), int(r["epoch"]), bytes(r["receipt"])) for r in rows]
+    return _anchor_receipts(conn, scheme=scheme)
 
 
 def _pinned_key_from_receipt(receipt: dict) -> PinnedLogKey:
-    """The log key a receipt pins, or raise.
-
-    A missing or malformed pinned key is `_CannotCheck`: the receipt parses
-    but the check cannot run without the key it was supposed to carry.
-    """
+    """The log key a receipt pins, or raise."""
     from sigstore_models.common import v1 as common_v1
 
     log = receipt.get("log")
@@ -926,40 +622,19 @@ def _pinned_key_from_receipt(receipt: dict) -> PinnedLogKey:
 
 
 def verify_anchors(conn: sqlite3.Connection) -> AnchorCheck:
-    """Check every closed epoch's Rekor anchor against the artifact it is in.
-
-    For each `(chain, epoch)` head the artifact holds, the receipt must exist
-    and parse, its entry must name this artifact's epoch head (through the
-    envelope the receipt carries), the inclusion proof must chain to its root
-    hash, and the checkpoint must verify against the log key the receipt
-    pins. No network, no live trusted root: everything the check needs is in
-    the file.
-
-    Args:
-        conn: an artifact opened with `reg.store.connect`.
-
-    Returns:
-        An `AnchorCheck`. `bool()` on it raises.
-    """
-    try:
-        heads = [
-            (str(r["chain"]), int(r["epoch"]), bytes(r["head"]))
-            for r in conn.execute(
-                "SELECT chain, epoch, head FROM epoch_heads ORDER BY chain, epoch"
-            ).fetchall()
-        ]
-    except sqlite3.OperationalError:
+    """Check every closed epoch's Rekor anchor against the artifact it is in."""
+    heads = load_epoch_heads(conn)
+    if heads is None:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact has no epoch_heads table, so it was written before "
-            "epoch anchoring existed. That is not the same fact as a build "
-            "that anchored nothing, which carries the table and no receipts.",
+            "this artifact has no epoch_heads table.",
+            scheme=REKOR_SCHEME,
         )
     if not heads:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact holds no epoch heads, so there is nothing an "
-            "anchor could have published.",
+            "this artifact holds no epoch heads.",
+            scheme=REKOR_SCHEME,
         )
     receipts = {
         (chain, epoch): receipt
@@ -968,8 +643,8 @@ def verify_anchors(conn: sqlite3.Connection) -> AnchorCheck:
     if not receipts:
         return AnchorCheck(
             AnchorState.COULD_NOT_EVALUATE,
-            "this artifact holds no Rekor anchor receipts. Its chain deters "
-            "editing and does not deter re-issuance.",
+            "this artifact holds no Rekor anchor receipts.",
+            scheme=REKOR_SCHEME,
         )
 
     findings: list[EpochAnchor] = []
@@ -1048,24 +723,12 @@ def verify_anchors(conn: sqlite3.Connection) -> AnchorCheck:
             )
         )
 
-    invalid = [f for f in findings if f.state is AnchorState.INVALID]
-    unknown = [f for f in findings if f.state is AnchorState.COULD_NOT_EVALUATE]
-    if invalid:
-        return AnchorCheck(
-            AnchorState.INVALID,
-            "; ".join(f.reason for f in invalid),
-            tuple(findings),
-        )
-    if unknown:
-        return AnchorCheck(
-            AnchorState.COULD_NOT_EVALUATE,
-            "; ".join(f.reason for f in unknown),
-            tuple(findings),
-        )
-    return AnchorCheck(
-        AnchorState.VALID,
-        f"{len(findings)} epoch heads published, every entry naming this "
-        "artifact's head and chaining to a checkpoint signed by the pinned "
-        "log key.",
-        tuple(findings),
+    return aggregate_findings(
+        findings,
+        scheme=REKOR_SCHEME,
+        valid_reason=(
+            f"{len(findings)} epoch heads published, every entry naming this "
+            "artifact's head and chaining to a checkpoint signed by the pinned "
+            "log key."
+        ),
     )

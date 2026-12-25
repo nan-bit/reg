@@ -1,66 +1,5 @@
 #!/usr/bin/env python3
-"""Run `reg.bench` twice at one seed and fail if the reports differ (issue #75).
-
-WHY THIS EXISTS
----------------
-CI has checked `reg.sim` for determinism since the workflow was written. It has
-never checked `reg.bench` — and `reg.bench` is what produces every published
-figure in `docs/plan.md`, `docs/sensor-baseline.md`, `docs/sufficiency.md` and
-`README.md`. "Same seed, same bytes" (docs/plan.md rule 2) was verified by hand
-on the one command it matters most for. Verified by hand is not verified.
-
-WHAT IT COMPARES, AND WHAT IT DOES NOT
---------------------------------------
-Both runs are made with `--no-timings`, so the reports carry no wall-clock
-figures at all and the comparison is an exact byte comparison of whole files.
-The exclusion is therefore **structural**: it is the three columns
-`reg.bench.WALL_CLOCK_COLUMNS` names, removed at render time, and nothing else.
-No text filter runs here, which is deliberate — a filter dropping lines matching
-`ms` would also drop the word "samples", and the scaling section quotes robot
-time in seconds, so a filter on "s" or "seconds" would swallow real figures. The
-measurement is unchanged by the flag: the query is still timed, the repeats still
-run, the answers and verdicts in the compared report still come out of them.
-
-WHAT IT DOES WHEN IT CANNOT TELL
---------------------------------
-It says so, and that never resolves to a pass in the way that matters. A missing
-`reg.bench`, or one too old to have `--no-timings`, is reported as SKIPPED and
-exits 0 — the model is the `reg.sim` step's comment, "a check that cannot fail
-yet must at least say so". Everything else — a run that exited non-zero, a report
-that was not written, reports that differ — exits 1. An unreadable or absent
-report is a could-not-evaluate and is treated as a failure, not as agreement.
-
-USAGE
------
-    python scripts/check_bench_determinism.py --seed 0 -- <bench arguments>
-
-The bench arguments are required and are not defaulted here: which run CI makes
-is a choice a reader of the workflow should be able to see in the workflow, not
-one buried in this file. `--second-seed` runs the second pass at a different seed
-and is how the check is shown able to fail; see
-`tests/test_bench_determinism.py`.
-
-THE WORKFLOW STEP THIS IS WAITING FOR
--------------------------------------
-`.github/workflows/**` is the machinery that runs the unattended writer and the
-writer does not edit it (AGENTS.md, docs/CONTRIBUTING.md "What is off limits"),
-so the CI wiring is a human's to paste in. Until it is, this check runs only when
-someone runs it. The step, to go after the existing `reg.sim` one, which stays
-exactly as it is:
-
-    - name: Determinism — reg.bench, which produces every published figure
-      # ~20 s: one scenario, one ladder rung and the resolution curve, all at
-      # 300 frames and 4 envelope samples. Not `--all`, which would add minutes
-      # and cover no additional code path — every section of the report is
-      # rendered by this run. Both passes use --no-timings, so the comparison is
-      # an exact `cmp` and the exclusion is three named columns rather than a
-      # text filter.
-      run: >-
-        python scripts/check_bench_determinism.py --seed 0 --
-        --scenario contact --n-samples 4
-        --scaling --scaling-frames 300 --scaling-n-samples 4
-        --resolution --resolution-frames 300 --resolution-n-samples 4
-"""
+"""Run `reg.bench` twice at one seed and fail if the reports differ (issue #75)."""
 
 from __future__ import annotations
 
@@ -72,22 +11,14 @@ import tempfile
 from pathlib import Path
 from typing import Sequence
 
-#: Exit codes. 2 is argparse's own usage exit and is not raised here.
 EXIT_OK = 0
 EXIT_FAIL = 1
 
-#: How many lines of the difference to print. Enough to identify which table
-#: moved; not so many that a whole report scrolls past in a CI log.
 DIFF_LINES = 40
 
 
 def _bench_help() -> str | None:
-    """`reg.bench --help`, or None if the module is not there to ask.
-
-    Asking the installed module rather than importing a constant from it: this
-    script's job is to check the command CI runs, so what matters is what that
-    command supports.
-    """
+    """`reg.bench --help`, or None if the module is not there to ask."""
     try:
         import reg.bench  # noqa: F401
     except Exception:
@@ -195,9 +126,6 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     supplied_here = {"--seed", "--out", "--no-timings"}
-    # `--seed=0` as well as `--seed 0`: the same clash written the other way,
-    # and one that argparse in the child would resolve silently in favour of
-    # whichever came last.
     clash = sorted(
         supplied_here.intersection(arg.split("=", 1)[0] for arg in args.bench_args)
     )

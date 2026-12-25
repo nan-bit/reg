@@ -1,3 +1,5 @@
+> **Archived historical record (frozen 2026-10-04).** Retained verbatim for provenance; see [`../README.md`](../README.md) for current archived docs.
+
 # Prior art — what exists, what this borrows, what it must not claim
 
 **Status:** **normative** where it disagrees with [`plan.md`](plan.md) — prior art

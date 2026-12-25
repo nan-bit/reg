@@ -1,53 +1,33 @@
 # reg — a reachability evidence graph
 
-A retainable, queryable, tamper-evident audit artifact for robot autonomy.
+> **Archived research prototype** (`v0.1.0`, built Aug–Oct 2026). Read-only
+> reference artifact; the write-up is at [ernan.dev/projects/reg](https://ernan.dev/projects/reg).
 
-Safety work tells you a robot probably won't hurt anyone. Evidence tells you what
-happened when it did. Almost all robot safety research is runtime — keep the
-machine inside a bound while it is moving. Very little of it addresses
-reconstruction: someone asking, months later and with the robot long since
-stopped, what the system knew, what it intended, and what constrained it.
+A retainable, queryable, tamper-evident SQLite audit artifact for robot autonomy.
 
-**Robotics already has an answer to that.** The Ethical Black Box was proposed in
-2017 by Winfield and Jirotka and drafted as an open standard in 2022 — a
-flight-data-recorder equivalent carried by the robot so an accident can be
-reconstructed. `reg` is a narrower instance of that proposal with three things
-changed, each checkable against their published draft and each argued in full in
-[`docs/prior-art.md` §11](docs/prior-art.md):
+Safety work tries to keep a robot inside a bound while it moves. `reg` addresses
+post-hoc reconstruction: months later, with the robot stopped, answering what the
+policy *declared* it would do, what an independent check *concluded*, what
+happened in the scene, and whether either side rewrote the record.
 
-1. **The record is not the robot's self-report.** An EBB is passive: everything in
-   it arrives on the authority of the system under investigation. Here, what the
-   policy *declared* it would do and what an independent check *concluded* are
-   separate records, computed and signed by different parties. When they disagree,
-   the artifact says which one was wrong.
-2. **Integrity is a keyed hash chain**, not an unkeyed per-record checksum with no
-   link between records.
-3. **It is built for the six months *after* an incident**, not the hours before
-   it. An EBB is a ring buffer; the window that matters for liability is the
-   retention period, and that is a different engineering problem.
+It is a narrower instance of Winfield & Jirotka's Ethical Black Box proposal
+([`docs/archive/prior-art.md`](docs/archive/prior-art.md) §11) with three
+changes:
 
-Keeping the record that long is what makes it practical rather than theoretical,
-and it is measured rather than asserted: **267 GB** per robot for six months at
-the 50 Hz control loop this simulator runs at, against an assumed 1 TB/day sensor
-log — roughly **684x** smaller ([`docs/retention.md`](docs/retention.md)). The
-artifact side is measured, and re-measured on every CI run against every document
-that publishes it (`tests/test_published_figures.py`), so it cannot drift quietly.
-The sensor side is a **projection** from a sourced assumption, never measured here
-([`docs/sensor-baseline.md`](docs/sensor-baseline.md)).
+1. **The record is not the robot's self-report.** Declarations and enforcement
+   verdicts are separate records signed by different parties.
+2. **Integrity is a keyed hash chain** with per-epoch forward security, not an
+   unkeyed per-record checksum.
+3. **Retention is built for the six-month window after an incident**, measured at
+   **267 GB** per robot at 50 Hz (occurrence resolution) — roughly **684x** below
+   an assumed 1 TB/day raw sensor log ([`docs/retention.md`](docs/retention.md)).
+   The artifact side is measured (at 50 Hz, with manual measurements up to 1 kHz);
+   the sensor side is a sourced projection, never measured here. Note that
+   against measured 24-column `ros2 bag record` MCAP bags, the SQLite artifact is
+   **larger** under every profile (**2.01x** uncompressed, **9.12x** `zstd_fast`,
+   **13.06x** `zstd_small`).
 
-The figure at a 1 kHz control rate, and the rate ceiling above which the artifact
-stops addressing every frame of the run it prices, are in
-[`docs/retention.md`](docs/retention.md) and
-[`docs/limitations.md` §5](docs/limitations.md).
-
-`reg` is a prototype of that record, in two halves: a
-declaration-and-attestation protocol between an unbounded policy and a bounded
-enforcement layer, with a tamper-evident record of every exchange between them —
-and a temporal scene graph that answers post-hoc audit questions without
-replaying raw sensor logs. The attestation half is what the sentence below turns
-on; the scene graph is what makes the answers specific.
-
-Everything in the project serves one sentence:
+Everything serves one sentence:
 
 > The model declared it would stay inside this bound. Here is where it tried to
 > exceed it. Here is what the enforcement layer did. Here is the signature chain
@@ -55,147 +35,65 @@ Everything in the project serves one sentence:
 
 ## What this is not
 
-No perception, vision or SLAM; no 3D or realistic robot model; no physics engine;
-no real-time path; no learned policy; no PKI beyond two keys in a keyring file.
-Entity positions are ground truth from the simulator, and 2D planar demonstrates
-every claim. The list is [`docs/plan.md`](docs/plan.md)'s non-goals table, with
-the reason under each, and it is binding for scope.
-
-Two of them are worth stating here rather than only pointing at. It is not an
-**HJ reachability solver**: sampling on 4–6D state is enough, and both directions
-ship — `compute_envelope` is an **inner** approximation and
-`reg.envelope.outer_envelope` an over-approximation of the set the robot cannot
-leave within the horizon, which is what `enforce.horizon_bound` adjudicates against
-([`docs/limitations.md` §2](docs/limitations.md)). And it is not a **proposed
-standard, or a research contribution to reachability analysis**: every design
-element traces to an existing precedent — see below.
-
-It is an argument about evidence, made concrete.
+No perception, vision, or SLAM; no 3D or dynamics model; no physics engine; no
+real-time path; no learned policy; no PKI beyond keys in a JSON keyring file. It
+is not an HJ reachability solver (`compute_envelope` is a sampled **inner**
+approximation; `reg.envelope.outer_envelope` is a horizon-limited **outer**
+approximation). It is not a proposed standard or a novel reachability method —
+precedents are catalogued in [`docs/archive/prior-art.md`](docs/archive/prior-art.md).
 
 ## The four claims
 
-Each is independently shippable, and they are built in order. Status reflects the
-repository as it stands, not the plan.
-
 | | Claim | Status |
 |---|---|---|
-| **4** | **Attestation** — declaration, independent verification, verdict, tamper-evident chain | `landed` — the `Declaration` record and the hash chain (`reg/chain.py`, `reg/declare.py`), independent adjudication and the nine-fault taxonomy (`reg/enforce.py`), both record chains persisted in the artifact, and `verify_chain` with the `--tamper` demonstration that it can say no. Passivation and reintegration are exercisable since issue #247: the `Acknowledgment` reaches the artifact, so "was the passivation acknowledged, and by whom" is a question this artifact answers — *by whom* meaning the signing **party**, not a person, and a passivation the file holds no acknowledgment of a **could-not-evaluate** rather than a *no* ([`docs/lossiness.md`](docs/lossiness.md) *Retained* #7) |
-| **3** | **Sufficiency boundary** — which claims proprioception-only evidence supports, and which depend on an uncertifiable perceiver | `landed` — the Layer A/B type boundary and the test that fails when it erodes (`reg/types.py`, `tests/test_layer_boundary.py`), and the taxonomy itself in [`docs/sufficiency.md`](docs/sufficiency.md), which is normative for what this project may claim. `Limits.source` is required with no default, and each tagged edge records what its tag was computed from in `edge_layer_basis` — `reg.query.cold_read` reports `layer-tag-basis` as `CHECKABLE` |
-| **2** | **Query** — audit questions answered from the graph alone, no access to the original stream | `landed` — `reg/query.py` answers all nine of [`docs/plan.md`](docs/plan.md) Phase 7's questions, including `incident_report()`. "Alone" is a property of the import graph, not a promise: the module imports neither the stream reader nor anything that does, and `tests/test_query.py` fails if it ever can |
-| **1** | **Retention** — what it costs to keep the artifact for the mandated window | `landed, reframed` — the claim is [`docs/plan.md`](docs/plan.md) Claim 1 and the measurements, the arithmetic and the record of how they moved are [`docs/retention.md`](docs/retention.md): **267 GB** per robot for six months at occurrence resolution (±1 s), **~684x** below an assumed 182.5 TB sensor log — the price of retaining *attestation* (the coarsest level is 98.5% attestation records), not of a DSSAD-equivalent event log. Measured on the artifact side, a **projection** on the sensor side ([`docs/sensor-baseline.md`](docs/sensor-baseline.md)). Against rosbag2/MCAP, the incumbent — bags `ros2 bag record` wrote, priced over all 24 columns — the artifact is **2.01x** the uncompressed default bag, **9.12x** a `zstd_fast` one and **13.06x** a `zstd_small` one, on a **hand-built encoding comparison and not a real bag**, which [`docs/sensor-baseline.md`](docs/sensor-baseline.md) requires be said wherever a projected figure is quoted: larger than the bag under every profile, so the original framing — is the graph smaller than the stream it replaces — is still answered **no**. |
+| **4** | **Attestation** — declaration, independent verification, verdict, hash chain, acknowledgments | `landed` — `reg/declare.py`, `reg/enforce.py`, `reg/chain.py`, `reg/ed25519.py`, opt-in RFC 3161 (`reg/anchor_tsa.py`) & Rekor v2 (`reg/anchor_rekor.py`) anchoring |
+| **3** | **Sufficiency boundary** — Layer A (proprioceptive) vs. Layer B (perception-dependent) claims | `landed` — structural `ProprioState` boundary, required `Limits.source` / `BaseVelocity.source` / `BasePose.source`, per-edge `edge_layer_basis`, [`docs/sufficiency.md`](docs/sufficiency.md) |
+| **2** | **Query** — audit questions answered from the graph alone | `landed` — `reg/query.py` answers all nine questions incl. `incident_report()`, with deferred chain/anchor imports and no stream imports |
+| **1** | **Retention** — cost to keep the artifact for six months | `landed, reframed` — **267 GB** / **~684x** at 50 Hz (98.5% attestation records, vs. assumed 182.5 TB sensor log); **4.72 TB** / **~39x** at 1 kHz; larger than measured `ros2 bag record` MCAP bags ([`docs/retention.md`](docs/retention.md)) |
 
-The number is an identifier, not a rank; the **order** is the argument
-([`docs/plan.md`](docs/plan.md), *The four claims*).
+## Key caveats (read before citing)
 
-
-## The honesty note: this is the structure of non-repudiation, not non-repudiation
-
-Every `Declaration` is signed with a policy key and every `Verdict` with a
-separate enforcement key, each linked to its predecessor by a SHA-256 chain —
-**in this prototype both keys live in the same process.** That demonstrates the
-*structure* of non-repudiation, not the thing itself: a real deployment needs
-the enforcement key in hardware the policy vendor cannot reach, because a
-signature from a key the signer's counterparty also holds has common-cause
-failure with the thing it is supposed to attest.
-
-**The chain itself is not this project's invention.** A per-record MAC plus a
-per-record hash link to the predecessor is Schneier and Kelsey's 1998
-construction for secure logs on untrusted machines (USENIX Security 1998; ACM
-TISSEC, 1999), implemented here **with its forward security, per epoch**:
-`k_{i+1} = SHA-256(k_i)` every 1,024 records, each predecessor erased.
-
-The construction's two known gaps are closed per epoch: the ratchet defeats
-re-signing before the compromise epoch, and opt-in anchors defeat re-issuance
-and tail truncation. Both are opt-in at close ([`docs/limitations.md`
-§§6–7](docs/limitations.md)); what this project adds to the ancestor is still
-not cryptographic ([`docs/prior-art.md` §14 and
-§18](docs/prior-art.md)).
-
-**The chain alone deters editing, not re-issuance**, and the two are different
-faults. A chain under keys held by the record's own author cannot notice the
-whole history being re-run and re-signed offline — the resulting artifact
-verifies perfectly. Two things bear on that:
-
-- `--run-start` is a **required, no-default** UTC instant, and `meta` names the
-  unit and the operator, so the artifact says which robot and which shift.
-- `--witness` commits both chain heads at artifact close, signed by a second
-  on-site keyholder whose key signed no record in the file. Half of that check
-  needs no key at all, which the demonstration below makes concrete.
-
-**An on-site witness is not a third-party timestamp.** It proves a second
-on-site party saw these heads — not that they existed by any instant to a
-stranger. Two opt-in adapters compose: an RFC 3161 adapter
-timestamps each epoch head, and a Rekor v2 adapter publishes each head to a
-transparency log as an in-toto statement — one token or inclusion proof per
-head, stored in the artifact and verifiable years later with no service still running. The log adapter makes a *withheld* artifact detectable: the heads are
-public. Both need a network call at close ([`docs/limitations.md`
-§6](docs/limitations.md)); without one the artifact records `commitment: none`
-in so many words.
-
-**The artifact contains personal data.** Per shift it records the robot's
-proximity to an entity whose `kind` is `human` — contact and closest-approach
-occurrences naming that entity with a wall-clock datum, and `meta[operator_id]`
-beside `meta[run_start_utc]`, which together select a shift. No column names
-anybody: the minimisation is in the schema, not in a policy. What remains is
-stated, not discharged — [`docs/limitations.md` §8](docs/limitations.md) carries
-the obligations, and the cold read reports `disclosures-stated`.
-
-Two smaller admissions in the same spirit, stated here because nothing else in
-the repository states them:
-
-- The keyring is a JSON file of two hex keys. There is no key rotation and no
-  revocation, and the file's only protection is its filesystem mode.
-- The record commits to floats at the raw stream's fixed precision
-  (`reg.stream.FLOAT_PRECISION`), so the chain is tamper-evident at that
-  resolution and not below it.
-
-Intent attestation of this shape is **not a new idea and this project does not
-claim it as one** — software agents that declare intent before acting and
-receive signed authority tokens are a 2026 line of work. This applies that
-pattern to a physical control policy under machinery-safety precedent; what is
-still distinct, stated carefully, is
-[`docs/prior-art.md` §10](docs/prior-art.md).
-
-## Standards baseline
-
-Four of the load-bearing precedents. [`docs/prior-art.md`](docs/prior-art.md) has
-the full treatment, including what this project must *not* claim as novel.
-
-| Precedent | What it establishes | Status |
-|---|---|---|
-| **UNECE DSSAD** (Data Storage System for Automated Driving, mandated by UN R157) | A regulator already requires a retained evidence recorder for autonomy — and it stores *discrete events*, not continuous state, which is the same retention granularity this project argues for. Its event vocabulary does not transfer, and `reg`'s occurrence layer implements four of its five data elements ([`docs/prior-art.md` §9](docs/prior-art.md)). | In force. The informal group's work ran past its June 2026 target and a mandate extension is being sought, so the event vocabulary is still moving |
-| **EU AI Act Article 12** (with the retention period in Article 19) | High-risk AI systems must technically allow automatic recording of events over their lifetime, retained at least six months, which commentary reads as decision-level traceability ([`docs/prior-art.md` §2](docs/prior-art.md)). The regulation mandates the capability and says nothing about the artifact. | In force |
-| **IEC 61784-3 black channel** / PROFIsafe | Assurance lives in the endpoints; the uncertifiable middle is declared out of scope. `reg` applies this to a learned policy, and deviates deliberately by using HMAC rather than PROFIsafe's CRC ([`docs/prior-art.md` §5](docs/prior-art.md)). | Published |
-| **UL 4600** | Autonomous systems are certified through a structured claim → argument → evidence safety case rather than a test result. | Published (ANSI/UL 4600) |
-
-The gap: ISO 25785-1 will specify what the *robot* must do and UL 4600 specifies
-how to structure the *evidence*. Nothing specifies what the model must **emit** so
-an OEM can build its safety case. Automated driving has a **mandated** evidence
-recorder; robotics has a **proposal** — the Ethical Black Box, above — and no
-mandate. The distinction matters: a proposal is something to build on, and a
-mandate is what makes someone build.
+- **Structure of non-repudiation, not hardware non-repudiation.** Both chain
+  keys live in the same process in this prototype, stored in a plaintext JSON
+  keyring with no rotation or revocation.
+- **Per-epoch forward security, verifier still holds keys.** `reg/chain.py`
+  implements Schneier–Kelsey's MAC ratchet (`k_{i+1} = SHA-256(k_i)` every 1,024
+  records, predecessors erased) with Merkle roots and Ed25519 checkpoints. A
+  stolen key cannot rewrite earlier epochs, and opt-in external anchors
+  (`rfc3161-sha256-v1`, `rekor-v2-inclusion-v1`) deter re-issuance and tail
+  truncation. Without anchoring or a witness, `meta[commitment]` records `none`.
+- **On-site witness ≠ third-party timestamp.** `--witness` proves a second
+  on-site keyholder saw the chain heads; only RFC 3161 timestamps or Rekor v2
+  proofs attest existence/publication to an outside party.
+- **Personal data.** Proximity/contact rows for `kind='human'` plus
+  `operator_id` and `run_start_utc` identify a shift. No column names a person,
+  and GDPR/BetrVG obligations are stated — not discharged — in
+  [`docs/limitations.md`](docs/limitations.md) §8.
+- **Fixed-base published figures.** Every priced figure is on the fixed-base
+  planar arm (`ORIGIN_FRAME`). Four mobile fixtures exist in `reg/scenarios.py`
+  but are unpriced ([`docs/mobile-base.md`](docs/mobile-base.md)).
+- **Platform-scoped determinism.** `same seed, same bytes` holds within one
+  architecture (`x86_64/Linux` CI vs. `arm64/Darwin`), not across architectures.
+  Full limits are in [`docs/limitations.md`](docs/limitations.md).
 
 ## How to run
 
-Python 3.11+. Only `shapely` is load-bearing — polygon union and intersection is
-the actual math. `sqlite3`, `hmac` and `hashlib` are stdlib on purpose: the
-artifact has to open without a runtime.
+Python 3.11+. Core graph math uses `numpy` and `shapely` (`matplotlib` for
+`reg.viz`); `sqlite3`, `hmac`, and `hashlib` are stdlib so unanchored artifacts
+open without a crypto runtime. The opt-in anchor adapters depend on pinned
+`rfc3161-client==1.0.9` and `sigstore==4.5.0` (plus direct imports
+`cryptography>=43` and `sigstore-models==0.0.6`).
 
 ```bash
-pip install -e ".[dev]"
-pytest                      # the whole suite; CI runs exactly this
+python3.11 -m venv .venv
+.venv/bin/pip install -e ".[dev]"
+.venv/bin/pytest
 ```
 
-The CLI entry points that exist are `python -m reg.sim`, `python -m reg.graph`,
-`python -m reg.query` and `python -m reg.bench`; each takes `--help`.
+CLI entry points: `python -m reg.sim`, `python -m reg.graph`,
+`python -m reg.query`, and `python -m reg.bench` (each supports `--help`).
 
 ## Reading an incident
-
-The demo sentence of [`docs/plan.md`](docs/plan.md) Phase 7, answered end to end
-as one query. Bring a keyring of your own — key material is deliberately **not**
-derivable from a seed. The run start is the same kind of required, no-default
-input; the build below is still byte-reproducible for the reason the note above
-gives.
 
 ```bash
 python -c "from reg.chain import generate_keyring, write_keyring; write_keyring(generate_keyring(), 'keyring.json')"
@@ -207,8 +105,7 @@ python -m reg.graph build dv.csv --out dv.sqlite --keyring keyring.json \
 python -m reg.query dv.sqlite --incident 3.5 --keyring keyring.json
 ```
 
-which prints, on the run above. **Abridged**: `…` marks an elided line; the
-`[scene]` clause precedes `[integrity]`, and the GSN block follows what is shown.
+Output (abridged):
 
 ```
 incident report: t=3.5000 s
@@ -226,9 +123,7 @@ At t=3.0000s the policy declared envelope env_95506a4e3d27bc96 (area 0.83 m²)
 [violation] ANSWERED (evidence layer A)
 At t=3.0000s a commanded action was not permitted as issued
   fault: DECLARATION_ACTION_MISMATCH
-  51 of 51 adjudication(s) in [3.0000, 4.0000] s were refused; fault(s) present: …
-  how far outside the bound the action lay is not retained: …
-  the earliest refused action in the whole record is at t=2.1000s (verdict …
+…
 
 [enforcement] ANSWERED (evidence layer A)
 Enforcement adjudicated verdict declared_violation-verdict-00150 at t=3.0000s
@@ -238,14 +133,7 @@ Enforcement adjudicated verdict declared_violation-verdict-00150 at t=3.0000s
 Chain verified: 262 records, 0 breaks
 ```
 
-Three things about that output are the point rather than decoration. It carries
-**GSN-compatible field names** (`goal`, `strategy`, `solution`, `assumption`,
-`justification`) per [`docs/prior-art.md` §7](docs/prior-art.md) — field names
-only, no diagram — so it drops into a UL 4600 safety case without
-transcription. It **populates `assumption` exactly when it cites a Layer B
-fact**, so a report resting on perception says so. And if the chain does not
-verify it says so **first**: every other line is a claim about a record whose
-integrity is then in question. Tamper with a copy and watch it —
+Tamper with a copy and verify both commands exit 3:
 
 ```bash
 python -m reg.query dv.sqlite --verify-chain --keyring keyring.json \
@@ -254,10 +142,6 @@ python -m reg.query tampered.sqlite --incident 3.5 --keyring keyring.json  # exi
 ```
 
 ### Committing the chain heads
-
-The re-issuance defence argued above, operationally. Commit the two chain heads
-at artifact close to a second on-site keyholder — a different key from either of
-the two that sign records, and one this project refuses to accept if it is not:
 
 ```bash
 python -c "from reg.commit import generate_witness, write_witness; write_witness(generate_witness('witness-safety-officer'), 'witness.json')"
@@ -269,33 +153,14 @@ python -m reg.graph build dv.csv --out dv.sqlite --keyring keyring.json \
 python -m reg.query dv.sqlite --verify-chain --keyring keyring.json --witness witness.json
 ```
 
-which reports `commitment: VALID`. The half worth understanding is that a
-re-issued chain is caught **with no keys at all** — the heads are recomputed from
-the records the file actually holds and compared against the recorded ones, so
-the tampered artifact above reports `commitment: INVALID` and names which head
-moved even with no `--keyring` and no `--witness` on the command line. The
-witness signature is what stops the recorded heads being rewritten to match.
+Reports `commitment: VALID`. Recomputed chain heads are also checked against the
+recorded heads without any key at all.
 
-## Status
+## Documentation
 
-**Published** — the write-up is at
-[ernan.dev/projects/reg](https://ernan.dev/projects/reg).
-
-## How work happens
-
-Work arrives as a groomed issue labelled `agent-ready` and lands as a **draft
-PR** that a human marks ready. What makes an issue ready, how issues declare
-their order, and what has to be in the PR are in
-[`docs/CONTRIBUTING.md`](docs/CONTRIBUTING.md).
-
-Every PR the writer opens carries an **impact report** — what the change touches
-and what that reaches. It is advisory: it informs the human review, it does not
-gate the merge.
-
-The harness itself is [`nan-bit/wake-runner`](https://github.com/nan-bit/wake-runner),
-installed on the worker host. [`nan-bit/issue-runner`](https://github.com/nan-bit/issue-runner)
-is its archived predecessor; older commits and issues here name it and none of
-them mean the harness running now.
+See [`docs/README.md`](docs/README.md). Build provenance from the unattended
+runner (`nan-bit/wake-runner`, superseding `nan-bit/issue-runner`) is preserved
+in `.wake/` (84 in-toto JSON statements).
 
 ## License
 

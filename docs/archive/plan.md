@@ -1,3 +1,5 @@
+> **Archived historical record (frozen 2026-10-04).** Retained verbatim for provenance; see [`../README.md`](../README.md) for current archived docs.
+
 # Reachability Evidence Graph — prototype plan
 
 **Status:** the source document for `reg` — the claims, the phases and the

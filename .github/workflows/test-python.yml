@@ -1,10 +1,5 @@
 name: Tests
 
-# The writer reads main's CI verdict before cutting a branch: a pass started on a
-# red base manufactures PRs that are red for a reason that is not theirs. Until
-# this workflow existed that verdict was UNKNOWN every pass, and the runner
-# proceeded loudly — correct, but blind. This is what makes the gate mean anything.
-
 on:
   push:
     branches: [main]
@@ -33,21 +28,13 @@ jobs:
         run: pytest
 
       - name: Determinism — the same seed must give the same bytes
-        # An audit artifact that is not reproducible is not an audit artifact
-        # (docs/plan.md). Once `reg.sim` exists this runs it twice and compares.
-        # It is written to skip loudly rather than silently pass while absent:
-        # a check that cannot fail yet must at least say so.
         run: |
-          if python -c "import reg.sim" 2>/dev/null; then
-            python -m reg.sim --scenario contact --seed 0 --out /tmp/a.csv
-            python -m reg.sim --scenario contact --seed 0 --out /tmp/b.csv
-            if cmp -s /tmp/a.csv /tmp/b.csv; then
-              echo "deterministic: identical output across runs"
-            else
-              echo "NOT DETERMINISTIC — same seed produced different bytes"
-              diff <(head -20 /tmp/a.csv) <(head -20 /tmp/b.csv) || true
-              exit 1
-            fi
+          python -m reg.sim --scenario contact --seed 0 --out /tmp/a.csv
+          python -m reg.sim --scenario contact --seed 0 --out /tmp/b.csv
+          if cmp -s /tmp/a.csv /tmp/b.csv; then
+            echo "deterministic: identical output across runs"
           else
-            echo "reg.sim does not exist yet — determinism check SKIPPED, not passed."
+            echo "NOT DETERMINISTIC — same seed produced different bytes"
+            diff <(head -20 /tmp/a.csv) <(head -20 /tmp/b.csv) || true
+            exit 1
           fi

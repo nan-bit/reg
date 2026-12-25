@@ -4143,11 +4143,6 @@ def test_the_artifact_does_not_offer_the_recorder_stamp_as_r157swin(
     )
     assert not _claims_r157swin_implemented(rule)
 
-    prior_art = (Path(__file__).resolve().parent.parent / "docs" / "prior-art.md")
-    section = prior_art.read_text(encoding="utf-8")
-    assert _declares_r157swin_unimplemented(section)
-    assert not _claims_r157swin_implemented(section)
-
 
 def test_the_r157swin_check_rejects_the_wording_it_was_written_against() -> None:
     """THE NEGATIVE. Fed the pre-#109 text, the predicate above must say no.

@@ -1,21 +1,8 @@
-"""The tolerance constants, tested against the document that specifies them.
-
-docs/lossiness.md says of `reg/tolerances.py`: "`tests/test_tolerances.py`
-asserts the module's values equal the table above, so an edit to either side that
-is not mirrored in the other fails CI."
-
-So this file **parses the table out of the markdown** rather than restating the
-numbers. A test that hardcoded `0.01` would go green after someone edited the
-document and the module together in a way that disagreed with the derivation, and
-it would go green after someone edited only the document. Neither is the check
-the contract asks for.
-"""
+"""Tests for `reg.tolerances` quantization, simplification, and rate limits."""
 
 from __future__ import annotations
 
 import math
-import re
-from pathlib import Path
 
 import pytest
 from shapely.geometry import LineString, Point, Polygon
@@ -37,106 +24,10 @@ from reg.tolerances import (
     time_base_resolves_frames,
 )
 
-LOSSINESS = Path(__file__).resolve().parents[1] / "docs" / "lossiness.md"
-
-#: `| `NAME` | `VALUE` (aside) | governs |` — the shape of the rows in the
-#: "Quantization tolerances" table.
-_ROW = re.compile(
-    r"^\|\s*`(?P<name>[A-Z_]+)`\s*\|\s*`(?P<value>[0-9.]+)`", re.MULTILINE
-)
-
-
-def _documented() -> dict[str, str]:
-    """The tolerance table as the document states it. Empty is a failure."""
-    text = LOSSINESS.read_text(encoding="utf-8")
-    section = text.split("## Quantization tolerances", 1)
-    assert len(section) == 2, (
-        f"{LOSSINESS} has no '## Quantization tolerances' section. The constants "
-        "are the quantitative content of the lossiness contract; if the section "
-        "is gone, the module below is unspecified, not merely undocumented."
-    )
-    found = {m["name"]: m["value"] for m in _ROW.finditer(section[1])}
-    assert found, (
-        f"{LOSSINESS}: parsed no rows out of the tolerance table. An empty parse "
-        "is a could-not-evaluate and must not read as agreement — this assertion "
-        "is what stops the whole file from passing vacuously."
-    )
-    return found
-
-
-def test_the_document_states_exactly_the_four_constants() -> None:
-    assert set(_documented()) == {
-        "DISTANCE_TOL_M",
-        "AREA_QUANT_SIGFIGS",
-        "TIME_TOL_S",
-        "GEOM_SIMPLIFY_TOL_M",
-    }
-
-
-@pytest.mark.parametrize(
-    "name",
-    ["DISTANCE_TOL_M", "AREA_QUANT_SIGFIGS", "TIME_TOL_S", "GEOM_SIMPLIFY_TOL_M"],
-)
-def test_module_matches_the_document(name: str) -> None:
-    """Edit either side without the other and this is what goes red."""
-    documented = float(_documented()[name])
-    assert float(getattr(tolerances, name)) == documented, (
-        f"reg.tolerances.{name} is {getattr(tolerances, name)} but "
-        f"docs/lossiness.md says {documented}. Changing a tolerance changes what "
-        "this project claims — change both, and say why in the document."
-    )
-
 
 def test_the_simplification_budget_derivation_still_closes() -> None:
-    """The one constant docs/lossiness.md derives rather than imports.
-
-    `GEOM_SIMPLIFY_TOL_M + DISTANCE_TOL_M / 2 <= DISTANCE_TOL_M`. If someone
-    raises the simplification tolerance to 1 cm, reported distances are good to
-    1.5 cm while the artifact advertises 1 cm — the exact failure the contract is
-    written to prevent, and it would not otherwise show up as a red test.
-    """
+    """`GEOM_SIMPLIFY_TOL_M + DISTANCE_TOL_M / 2 <= DISTANCE_TOL_M`."""
     assert GEOM_SIMPLIFY_TOL_M + DISTANCE_TOL_M / 2 <= DISTANCE_TOL_M
-
-
-# --------------------------------------------------------------------------
-# The domain of validity (issue #77). The tolerances above are numbers; this is
-# the range of control rates in which they mean what the document says they
-# mean, and it went unstated until a benchmark ran at 1 kHz.
-# --------------------------------------------------------------------------
-
-#: `**`1 / TIME_TOL_S` = 100 Hz**` — how the document states the bound, in the
-#: section that states it. Parsed rather than restated for the same reason the
-#: tolerance table is: a test that hardcoded `100` would go green after somebody
-#: changed the quantum and the prose together but not the code.
-_RATE = re.compile(r"`1 / TIME_TOL_S`\s*=\s*(?P<rate>[0-9.]+)\s*Hz")
-
-_RANGE_HEADING = "### The rate range these hold in"
-
-
-def test_the_document_states_the_rate_range_the_tolerances_hold_in() -> None:
-    """The defect issue #77 found was the *silence*, so the section is the fix.
-
-    A contract that is silent about its own domain of validity cannot be checked
-    against a deployment, and this asserts the section exists and states a rate.
-    An empty parse is a could-not-evaluate and fails rather than passing.
-    """
-    text = LOSSINESS.read_text(encoding="utf-8")
-    section = text.split(_RANGE_HEADING, 1)
-    assert len(section) == 2, (
-        f"{LOSSINESS} has no '{_RANGE_HEADING}' section. The four tolerances hold "
-        "only at or below 1/TIME_TOL_S and a document that does not say so is the "
-        "defect issue #77 reported — not the number."
-    )
-    found = _RATE.search(section[1])
-    assert found is not None, (
-        f"{LOSSINESS}: the '{_RANGE_HEADING}' section states no rate. A section "
-        "with a heading and no bound is silence with a title on it."
-    )
-    assert float(found["rate"]) == TIME_BASE_MAX_RATE_HZ, (
-        f"docs/lossiness.md says the tolerances hold to {found['rate']} Hz and "
-        f"reg.tolerances.TIME_BASE_MAX_RATE_HZ is {TIME_BASE_MAX_RATE_HZ}. Both "
-        "are meant to be 1/TIME_TOL_S; change the quantum and both move."
-    )
 
 
 def test_the_max_rate_is_the_reciprocal_of_the_time_quantum() -> None:

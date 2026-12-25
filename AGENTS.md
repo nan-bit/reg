@@ -68,3 +68,16 @@ requires `state` with no default.
   never resolves to the first. Every check ships with a negative test.
 - **Historical provenance:** `.wake/` holds 84 in-toto JSON statements from the
   unattended `wake-runner` build history (Aug–Oct 2026). Do not hand-edit.
+
+## Portfolio mapping
+
+`reg` is showcased on **ernan.dev** (`https://ernan.dev/projects/reg`), built
+and deployed from [nan-bit/portfolio](https://github.com/nan-bit/portfolio).
+
+- **Portfolio files:** `src/pages/projects/reg.astro` (article) and
+  `src/pages/projects/index.astro` (listing).
+- **Stack owner:** `nan-bit/portfolio` owns Astro, Cloudflare, and Firebase
+  Hosting — see its `AGENTS.md` for build, cache, preview, and deploy rules.
+- **Boundary:** `reg` has no web or deploy config. If any public claim, figure
+  (`docs/retention.md`), or caveat (`docs/limitations.md`) changes here, update
+  `src/pages/projects/reg.astro` in `nan-bit/portfolio`.
